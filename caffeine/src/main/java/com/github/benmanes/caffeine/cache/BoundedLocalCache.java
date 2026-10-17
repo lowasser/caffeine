@@ -689,7 +689,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
     if (climber() != null) {
       // null during the super constructor's initial sizing; the generated constructor replays this
-      climber().resized(maximum());
+      climber().resized(maximum(), isWeighted());
     }
 
     if ((frequencySketch() != null) && !isWeighted() && (weightedSize() >= (max >>> 1))) {
@@ -1974,7 +1974,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         return;
       }
       if (access.recordsUsage()) {
-        frequencySketch().increment(keyRef);
+        recordUsage(keyRef);
       }
       boolean inWindow = node.inWindow();
       boolean inProbation = !inWindow && node.inMainProbation();
@@ -1996,6 +1996,21 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     if (expiresVariable()) {
       timerWheel().reschedule(node);
     }
+  }
+
+  /**
+   * Records a usage of the key with the admission filter and with the climber, which replays a
+   * sample of the keys into its miniatures under the sketch's hash.
+   */
+  @GuardedBy("evictionLock")
+  void recordUsage(Object keyRef) {
+    var sketch = frequencySketch();
+    if (sketch.isNotInitialized()) {
+      return;
+    }
+    int hash = FrequencySketch.hash(keyRef);
+    sketch.incrementByHash(hash);
+    climber().recordAccess(hash, sketch);
   }
 
   /** Promote the node from probation to protected on an access. */
@@ -2120,7 +2135,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       if (evicts()) {
         var keyRef = node.getKeyReferenceOrNull();
         if ((keyRef != null) && node.isAlive()) {
-          frequencySketch().increment(keyRef);
+          recordUsage(keyRef);
         }
         if (weight > windowMaximum()) {
           accessOrderWindowDeque().offerFirst(node);

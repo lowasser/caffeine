@@ -273,7 +273,9 @@ All under this directory unless noted; the runners come from `climber-gate/` (`r
   and `--seeds` runs are unseeded draws, while the anchors still take `--start` at its word and a
   stock-tree plant reports `closed` against a start the cache never had.
   `--variants density` forces the density tier below 4096, a counterfactual for diagnosing a
-  straddle, not the shipped machine at that size.
+  straddle, not the shipped machine at that size. Above 4096 an unweighted cache ships with the
+  miniature climber: `mini` is that tier, while `hybrid` and every other arm give the cache the
+  probe machine that weighted caches keep, and on a stock tree every arm is the miniatures.
 - **`search.py`**: `eval <specs|dir> --csv [--rank gap|ghost_gap]` screens a batch and ranks it
   by gap or by ghost_gap (resumable; a (label, arm, size, seeds) row is never measured twice, so
   one spec at two maxima is two rows,

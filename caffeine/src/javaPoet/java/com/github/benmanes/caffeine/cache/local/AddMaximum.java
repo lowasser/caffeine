@@ -151,7 +151,7 @@ public final class AddMaximum implements Rule<LocalCacheContext> {
         WINDOW_CLIMBER, "climber", Modifier.FINAL).build());
     context.constructor.addCode(CodeBlock.builder()
         .addStatement("this.climber = new $T()", WINDOW_CLIMBER)
-        .addStatement("this.climber.resized(maximum())")
+        .addStatement("this.climber.resized(maximum(), isWeighted())")
         .build());
     context.classSpec.addMethod(MethodSpec.methodBuilder("climber")
         .addModifiers(context.protectedFinalModifiers())

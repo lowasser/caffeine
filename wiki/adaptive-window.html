@@ -1820,6 +1820,10 @@
   simulating the counterfactual in metadata, run it for real, briefly, under a budget,
   and undo it if it disappoints. Reality is the one simulator with no fidelity gap;
   its cost is bounded by discipline instead of memory.</p>
+<p>For unweighted caches the family now ships in a third form (§9.5): small sampled copies of the
+  whole policy at a handful of window sizes. A copy prices an allocation rather than a key, and
+  its footprint is fixed rather than proportional to capacity, which answers the first two
+  grounds; the measured record now favors it as well.</p>
 
 <h3 id="s4-5"><a class="hl" href="#s4-5">4.5 Arbitrate experts</a></h3>
 <p>Run both philosophies as "experts", score them, switch or blend. Scoring an
@@ -3484,7 +3488,8 @@ window = max(window + step, 0.02·C)</pre>
 <p>Everything in §5–§8 describes caches above 4096 entries. That controller is the
   <b>density climber</b>, named for its steering signal; in full, the <b>goal-audited
   density climber</b>, since density steers, probes rescue the blind corners, and the
-  goal-metric layer audits what density cannot judge for itself. Below 4096 the
+  goal-metric layer audits what density cannot judge for itself. Above 4096 it sizes weighted
+  caches, and an unweighted cache uses the <b>miniatures</b> of §9.5 instead. Below 4096 the
   <b>reactive climber</b> of §3 ships unchanged, and below 512 it runs with gentler
   tuning. Together they are the <b>window climber</b>, the one class that ships. The
   tiering follows from statistics rather than hedging. Adaptation quality depends on
@@ -3506,13 +3511,14 @@ window = max(window + step, 0.02·C)</pre>
   <text x="290" y="50" text-anchor="middle" fill="#1a1f24" font-weight="600" class="paneltitle">standard</text>
   <text x="290" y="66" text-anchor="middle" fill="#5b6572" class="ann" font-size="9.5">reactive law</text>
   <text x="290" y="78" text-anchor="middle" fill="#5b6572" class="ann" font-size="9.5">(§3, ships unchanged)</text>
-  <text x="553" y="50" text-anchor="middle" fill="#1a1f24" font-weight="600" class="paneltitle">density tier</text>
-  <text x="553" y="66" text-anchor="middle" fill="#5b6572" class="ann" font-size="9.5">the goal-audited density climber:</text>
-  <text x="553" y="78" text-anchor="middle" fill="#5b6572" class="ann" font-size="9.5">density steers · probes rescue · audits re-test</text>
+  <text x="553" y="50" text-anchor="middle" fill="#1a1f24" font-weight="600" class="paneltitle">large tier</text>
+  <text x="553" y="66" text-anchor="middle" fill="#5b6572" class="ann" font-size="9.5">unweighted: the miniatures (§9.5)</text>
+  <text x="553" y="78" text-anchor="middle" fill="#5b6572" class="ann" font-size="9.5">weighted: the goal-audited density climber</text>
   <text x="726" y="108" text-anchor="end" fill="#5b6572" class="ann">maximum size C →</text>
 </svg>
 <figcaption>Fig. 19 — One climber per size class. The chapters before this one
-  describe the density tier; the two smaller tiers ship §3's reactive law.</figcaption>
+  describe the density climber, which sizes weighted caches above 4096; unweighted ones there
+  use the miniatures, and the two smaller tiers ship §3's reactive law.</figcaption>
 </figure>
 <ul>
   <li><b>C ≤ 512.</b> Everything is quantized: the initial window is ~5 entries and a
@@ -3528,13 +3534,14 @@ window = max(window + step, 0.02·C)</pre>
     simpler algorithm. The boundary is empirical and held by the standing battery; a
     density form explicit about small counts could collapse this tier someday. The
     switch itself has a measured price. An alternation family built to straddle the
-    boundary moves −7.6pp on one entry of capacity, while LRU and both pure laws are
-    continuous across it. That is an open sentinel, and a fix must move the 4096 and
-    4097 cells together.</li>
+    boundary moves −7.6pp on one entry of capacity under the density climber, while LRU and
+    both pure laws are continuous across it. That is an open sentinel for weighted caches,
+    and a fix must move the 4096 and 4097 cells together. For an unweighted cache the
+    miniatures above the boundary read 3.4 points higher than the reactive law below it.</li>
   <li><b>C &gt; 4096.</b> Densities have real resolution and proportional control
     compounds. By §7.1's arithmetic the sighted-false-equilibrium failure also grows
     more available with scale, which is why the audit layer matters most where the
-    density tier lives.</li>
+    density tier lives. An unweighted cache here uses the miniatures instead (§9.5).</li>
 </ul>
 <figure>
 <svg viewBox="0 0 740 300" role="img" font-family="system-ui,sans-serif" font-size="11">
@@ -3917,7 +3924,8 @@ window = max(window + step, 0.02·C)</pre>
 <p>The controller keeps only fixed-size, per-cache state: no per-entry metadata, ghost
   structures, or auxiliary history. Access accounting is constant-time and decisions run
   on the existing maintenance path, so its time and space overhead are negligible relative
-  to ordinary cache policy work and entry storage.</p>
+  to ordinary cache policy work and entry storage. The miniatures of §9.5 add about 31 KB per
+  cache and replay a sampled share of the requests, a cost not yet measured.</p>
 <p>Five settings carry most of the controller's design load:</p>
 <div class="tablewrap">
   <table>
@@ -3957,11 +3965,143 @@ window = max(window + step, 0.02·C)</pre>
 </div>
 
 
+<h3 id="s9-5"><a class="hl" href="#s9-5">9.5 The miniatures: a counterfactual for unweighted caches</a></h3>
+<p>Above 4096 entries, a cache whose entries all weigh one sizes its window another way, and
+  §4.4's family returns in a form whose cost does not grow with the cache. The cache keeps five
+  <b>miniatures</b>, scaled-down copies of its own policy, each holding its window at one size:
+  1, 20, 40, 60 or 80% of capacity, with probation as fixed as the cache's. A hash picks a fixed
+  slice of the keys, and every request in the slice is replayed into all five. After each sample
+  the window moves toward the copy that has missed least.</p>
+<figure>
+<svg viewBox="0 0 740 236" role="img" font-family="system-ui,sans-serif" font-size="11">
+  <title>the miniatures: sampled copies at five window sizes, and the cache's window moving toward the one that misses least</title>
+  <defs>
+    <marker id="mini-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+      <path d="M0,0 L6,3 L0,6 z" fill="#1a1f24" />
+    </marker>
+  </defs>
+  <text x="220" y="18" fill="#1a1f24" font-weight="600" class="ann">the cache</text>
+  <rect x="220" y="26" width="70" height="34" rx="5" fill="none" stroke="#1baf7a" stroke-width="2" />
+  <text x="255" y="47" text-anchor="middle" fill="#1baf7a" font-weight="600">window</text>
+  <rect x="294" y="26" width="150" height="34" rx="5" fill="none" stroke="#5b6572" />
+  <text x="369" y="47" text-anchor="middle" fill="#5b6572">probation</text>
+  <rect x="448" y="26" width="272" height="34" rx="5" fill="none" stroke="#5b6572" />
+  <text x="584" y="47" text-anchor="middle" fill="#5b6572">protected</text>
+  <line x1="14" y1="43" x2="214" y2="43" stroke="#1a1f24" stroke-width="1.6" marker-end="url(#mini-arrow)" />
+  <text x="18" y="35" fill="#5b6572">requests</text>
+  <line x1="100" y1="43" x2="100" y2="92" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
+  <rect x="40" y="96" width="120" height="40" rx="6" fill="#f6f8fa" stroke="#5b6572" />
+  <text x="100" y="113" text-anchor="middle" fill="#1a1f24" class="ann">a hash sample</text>
+  <text x="100" y="127" text-anchor="middle" fill="#5b6572" font-size="10">1 key in 64, or fewer</text>
+  <line x1="160" y1="116" x2="674" y2="116" stroke="#1a1f24" stroke-width="1.2" />
+  <line x1="266" y1="116" x2="266" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
+  <line x1="368" y1="116" x2="368" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
+  <line x1="470" y1="116" x2="470" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
+  <line x1="572" y1="116" x2="572" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
+  <line x1="674" y1="116" x2="674" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
+
+  <rect x="220" y="140" width="3" height="26" fill="#1baf7a" fill-opacity="0.45" />
+  <rect x="223" y="140" width="18" height="26" fill="#5b6572" fill-opacity="0.22" />
+  <rect x="220" y="140" width="92" height="26" rx="4" fill="none" stroke="#5b6572" />
+  <rect x="322" y="140" width="18" height="26" fill="#1baf7a" fill-opacity="0.45" />
+  <rect x="340" y="140" width="18" height="26" fill="#5b6572" fill-opacity="0.22" />
+  <rect x="322" y="140" width="92" height="26" rx="4" fill="none" stroke="#5b6572" />
+  <rect x="424" y="140" width="37" height="26" fill="#1baf7a" fill-opacity="0.45" />
+  <rect x="461" y="140" width="18" height="26" fill="#5b6572" fill-opacity="0.22" />
+  <rect x="424" y="140" width="92" height="26" rx="4" fill="none" stroke="#5b6572" />
+  <rect x="526" y="140" width="55" height="26" fill="#1baf7a" fill-opacity="0.45" />
+  <rect x="581" y="140" width="18" height="26" fill="#5b6572" fill-opacity="0.22" />
+  <rect x="526" y="140" width="92" height="26" rx="4" fill="none" stroke="#5b6572" />
+  <rect x="628" y="140" width="74" height="26" fill="#1baf7a" fill-opacity="0.45" />
+  <rect x="702" y="140" width="18" height="26" fill="#5b6572" fill-opacity="0.22" />
+  <rect x="628" y="140" width="92" height="26" rx="4" fill="none" stroke="#5b6572" />
+  <text x="266" y="181" text-anchor="middle" fill="#1a1f24" class="ann">1%</text>
+  <text x="368" y="181" text-anchor="middle" fill="#1a1f24" class="ann">20%</text>
+  <text x="470" y="181" text-anchor="middle" fill="#1a1f24" class="ann">40%</text>
+  <text x="572" y="181" text-anchor="middle" fill="#1a1f24" class="ann">60%</text>
+  <text x="674" y="181" text-anchor="middle" fill="#1a1f24" class="ann">80%</text>
+  <text x="212" y="157" text-anchor="end" fill="#5b6572" font-size="10">copies at five</text>
+  <text x="212" y="170" text-anchor="end" fill="#5b6572" font-size="10">window sizes</text>
+
+  <rect x="231" y="190" width="70" height="7" rx="2" fill="#5b6572" fill-opacity="0.45" />
+  <rect x="333" y="190" width="58" height="7" rx="2" fill="#5b6572" fill-opacity="0.45" />
+  <rect x="435" y="190" width="38" height="7" rx="2" fill="#2a78d6" fill-opacity="0.85" />
+  <rect x="537" y="190" width="50" height="7" rx="2" fill="#5b6572" fill-opacity="0.45" />
+  <rect x="639" y="190" width="66" height="7" rx="2" fill="#5b6572" fill-opacity="0.45" />
+  <text x="212" y="197" text-anchor="end" fill="#5b6572" font-size="10">recent misses</text>
+  <rect x="418" y="134" width="104" height="70" rx="7" fill="none" stroke="#2a78d6" stroke-width="1.6" />
+  <text x="470" y="219" text-anchor="middle" fill="#2a78d6" font-weight="600">fewest misses</text>
+
+  <line x1="418" y1="146" x2="296" y2="64" stroke="#2a78d6" stroke-width="1.6" stroke-dasharray="5 3" />
+  <text x="334" y="82" fill="#2a78d6" font-size="10.5">the window moves toward it,</text>
+  <text x="348" y="96" fill="#2a78d6" font-size="10.5">at most 30% of the cache a sample</text>
+</svg>
+<figcaption>Fig. 20b — The miniatures. A hash-sampled slice of the requests replays into copies
+  of the cache at five fixed windows, and the cache's window moves toward the copy with the
+  fewest recent misses.</figcaption>
+</figure>
+<p>Each copy measures a split the cache is not using, so nothing has to be inferred from the
+  resident split (§5) or tried on the live cache (§6–§7). A copy is a whole policy at one
+  allocation, so it prices allocations rather than keys, the test §4.4's ghosts fail, and it sees
+  across a valley without walking through one. Older misses count for less, so the choice follows
+  a shift in the workload, and the move uses the ordinary resize under §5.3's step cap.</p>
+<details class="fold">
+  <summary>What a miniature holds</summary>
+  <p>Each copy has min(512, C/64) slots, and the slice samples keys at the rate that fills it,
+    so a cache of a million entries replays about one key in two thousand. A slot holds the
+    key's hash and its list links, about 12 bytes. The copies share the cache's frequency filter
+    and read it at each admission contest as the cache does, and they are created once the cache
+    is half full, so the five take about 31 KB whatever the capacity. Misses are totalled over a
+    sample of C requests and the totals are discounted by 1/64 each sample; a tie keeps the
+    current choice.</p>
+</details>
+<figure>
+<svg viewBox="0 0 740 246" role="img" font-family="system-ui,sans-serif" font-size="11">
+  <title>per-cell hit-rate change, miniatures against the density climber, 417 corpus cells sorted</title>
+  <line x1="52" y1="206.0" x2="726" y2="206.0" stroke="#e3e7eb" />
+  <text x="47" y="209.5" text-anchor="end" fill="#5b6572">-4</text>
+  <line x1="52" y1="173.3" x2="726" y2="173.3" stroke="#e3e7eb" />
+  <text x="47" y="176.8" text-anchor="end" fill="#5b6572">-2</text>
+  <line x1="52" y1="107.8" x2="726" y2="107.8" stroke="#e3e7eb" />
+  <text x="47" y="111.3" text-anchor="end" fill="#5b6572">+2</text>
+  <line x1="52" y1="75.1" x2="726" y2="75.1" stroke="#e3e7eb" />
+  <text x="47" y="78.6" text-anchor="end" fill="#5b6572">+4</text>
+  <line x1="52" y1="42.4" x2="726" y2="42.4" stroke="#e3e7eb" />
+  <text x="47" y="45.9" text-anchor="end" fill="#5b6572">+6</text>
+  <text x="47" y="144.0" text-anchor="end" fill="#5b6572">0</text>
+  <polygon points="52.8,140.5 52.8,196.2 54.4,190.6 56.0,186.0 57.7,181.5 59.3,178.8 60.9,172.9 62.5,172.0 64.1,169.8 65.7,169.8 67.4,166.7 69.0,165.3 70.6,163.9 72.2,163.3 73.8,163.3 75.4,161.7 77.1,161.2 78.7,160.2 80.3,160.0 81.9,158.7 83.5,157.9 85.1,155.9 86.8,154.9 88.4,153.6 90.0,153.3 91.6,153.1 93.2,153.0 94.8,153.0 96.4,152.8 98.1,152.7 99.7,152.3 101.3,152.3 102.9,152.0 104.5,151.8 106.1,151.7 107.8,151.7 109.4,151.3 111.0,150.9 112.6,149.5 114.2,149.1 115.8,148.9 117.5,148.7 119.1,148.1 120.7,147.9 122.3,147.7 123.9,147.3 125.5,146.9 127.2,146.6 128.8,146.3 130.4,146.1 132.0,146.1 133.6,146.1 135.2,145.5 136.9,145.3 138.5,145.1 140.1,145.0 141.7,144.6 143.3,144.6 144.9,144.5 146.6,144.5 148.2,144.1 149.8,144.1 151.4,143.8 153.0,143.8 154.6,143.5 156.3,143.3 157.9,143.3 159.5,143.2 161.1,143.2 162.7,143.0 164.3,143.0 165.9,143.0 167.6,142.8 169.2,142.8 170.8,142.7 172.4,142.5 174.0,142.5 175.6,142.5 177.3,142.5 178.9,142.3 180.5,142.2 182.1,142.0 183.7,141.9 185.3,141.9 187.0,141.9 188.6,141.5 190.2,141.4 191.8,141.4 193.4,141.2 195.0,141.2 196.7,141.2 198.3,141.0 199.9,140.9 201.5,140.9 203.1,140.7 203.1,140.5" fill="#eb6834" fill-opacity="0.75" />
+  <polygon points="204.7,140.5 204.7,140.5 206.4,140.5 208.0,140.5 209.6,140.5 211.2,140.5 212.8,140.5 214.4,140.5 216.1,140.5 217.7,140.4 219.3,140.4 220.9,140.4 222.5,140.2 224.1,140.2 225.8,140.2 227.4,140.2 229.0,140.1 230.6,139.9 232.2,139.7 233.8,139.7 235.5,139.6 237.1,139.2 238.7,139.2 240.3,139.2 241.9,139.1 243.5,139.1 245.1,139.1 246.8,138.9 248.4,138.9 250.0,138.9 251.6,138.9 253.2,138.9 254.8,138.7 256.5,138.7 258.1,138.7 259.7,138.7 261.3,138.6 262.9,138.4 264.5,138.3 266.2,138.3 267.8,138.3 269.4,138.3 271.0,138.3 272.6,138.3 274.2,138.1 275.9,138.1 277.5,137.9 279.1,137.9 280.7,137.9 282.3,137.9 283.9,137.8 285.6,137.8 287.2,137.8 288.8,137.6 290.4,137.6 292.0,137.4 293.6,137.4 295.3,137.4 296.9,137.3 298.5,137.3 300.1,137.1 301.7,137.1 303.3,137.1 305.0,136.9 306.6,136.8 308.2,136.8 309.8,136.8 311.4,136.8 313.0,136.6 314.6,136.6 316.3,136.6 317.9,136.6 319.5,136.6 321.1,136.5 322.7,136.5 324.3,136.3 326.0,136.3 327.6,136.3 329.2,136.1 330.8,136.1 332.4,136.0 334.0,135.8 335.7,135.8 337.3,135.8 338.9,135.8 340.5,135.6 342.1,135.6 343.7,135.5 345.4,135.5 347.0,135.5 348.6,135.3 350.2,135.1 351.8,135.0 353.4,135.0 355.1,135.0 356.7,135.0 358.3,134.8 359.9,134.8 361.5,134.8 363.1,134.7 364.8,134.5 366.4,134.5 368.0,134.3 369.6,134.3 371.2,134.3 372.8,134.3 374.5,134.2 376.1,134.2 377.7,134.0 379.3,134.0 380.9,133.8 382.5,133.8 384.2,133.8 385.8,133.8 387.4,133.8 389.0,133.7 390.6,133.7 392.2,133.5 393.8,133.5 395.5,133.5 397.1,133.3 398.7,133.3 400.3,133.3 401.9,133.0 403.5,133.0 405.2,133.0 406.8,132.9 408.4,132.9 410.0,132.7 411.6,132.7 413.2,132.5 414.9,132.5 416.5,132.4 418.1,132.2 419.7,132.0 421.3,131.9 422.9,131.9 424.6,131.9 426.2,131.9 427.8,131.9 429.4,131.7 431.0,131.7 432.6,131.7 434.3,131.7 435.9,131.4 437.5,131.2 439.1,131.1 440.7,130.9 442.3,130.9 444.0,130.7 445.6,130.7 447.2,130.7 448.8,130.6 450.4,130.6 452.0,130.4 453.7,130.4 455.3,130.4 456.9,130.1 458.5,130.1 460.1,129.9 461.7,129.7 463.4,129.7 465.0,129.7 466.6,129.7 468.2,129.7 469.8,129.7 471.4,129.6 473.0,129.6 474.7,129.6 476.3,129.4 477.9,129.4 479.5,129.4 481.1,129.4 482.7,129.4 484.4,129.4 486.0,129.3 487.6,129.1 489.2,128.8 490.8,128.6 492.4,128.6 494.1,128.4 495.7,128.4 497.3,128.3 498.9,128.1 500.5,127.9 502.1,127.6 503.8,127.6 505.4,127.6 507.0,127.5 508.6,127.1 510.2,127.1 511.8,126.8 513.5,126.6 515.1,126.5 516.7,126.5 518.3,126.5 519.9,126.3 521.5,126.3 523.2,126.0 524.8,125.8 526.4,125.8 528.0,125.7 529.6,125.5 531.2,125.3 532.9,125.2 534.5,125.2 536.1,125.2 537.7,125.0 539.3,124.8 540.9,124.7 542.5,124.7 544.2,124.5 545.8,124.5 547.4,124.3 549.0,124.3 550.6,124.3 552.2,124.3 553.9,124.3 555.5,124.2 557.1,124.2 558.7,124.0 560.3,124.0 561.9,123.9 563.6,123.9 565.2,123.9 566.8,123.9 568.4,123.9 570.0,123.7 571.6,123.7 573.3,123.7 574.9,123.4 576.5,123.4 578.1,123.2 579.7,123.2 581.3,123.0 583.0,122.9 584.6,122.9 586.2,122.9 587.8,122.7 589.4,122.5 591.0,122.5 592.7,122.5 594.3,122.4 595.9,122.2 597.5,122.1 599.1,121.9 600.7,121.9 602.4,121.4 604.0,121.2 605.6,120.3 607.2,120.3 608.8,120.1 610.4,119.9 612.1,119.9 613.7,119.8 615.3,119.8 616.9,119.6 618.5,119.4 620.1,119.3 621.7,119.3 623.4,119.1 625.0,119.1 626.6,118.9 628.2,118.8 629.8,118.8 631.4,118.3 633.1,118.3 634.7,117.8 636.3,117.8 637.9,117.5 639.5,117.1 641.1,117.0 642.8,116.8 644.4,116.7 646.0,116.5 647.6,115.8 649.2,115.7 650.8,115.2 652.5,114.0 654.1,113.4 655.7,113.2 657.3,113.1 658.9,112.1 660.5,111.9 662.2,111.7 663.8,111.1 665.4,110.4 667.0,110.3 668.6,109.5 670.2,108.0 671.9,106.8 673.5,105.7 675.1,105.5 676.7,104.9 678.3,104.7 679.9,104.5 681.6,104.4 683.2,103.4 684.8,103.2 686.4,102.6 688.0,102.4 689.6,100.5 691.2,98.5 692.9,98.2 694.5,97.8 696.1,96.9 697.7,94.2 699.3,93.7 700.9,91.5 702.6,91.0 704.2,90.6 705.8,90.0 707.4,89.7 709.0,89.7 710.6,89.5 712.3,88.7 713.9,83.8 715.5,82.1 717.1,81.1 718.7,79.2 720.3,78.2 722.0,62.3 723.6,60.0 725.2,36.6 725.2,140.5" fill="#2a78d6" fill-opacity="0.75" />
+  <line x1="52" y1="140.5" x2="726" y2="140.5" stroke="#1a1f24" stroke-width="1" />
+  <line x1="116.7" y1="94.5" x2="116.7" y2="186.5" stroke="#5b6572" stroke-dasharray="3 3" />
+  <line x1="417.3" y1="94.5" x2="417.3" y2="186.5" stroke="#5b6572" stroke-dasharray="3 3" />
+  <text x="124.7" y="170.5" text-anchor="start" fill="#eb6834" font-weight="600" class="ann">40 cells worse by more than 0.5</text>
+  <text x="267.0" y="88.5" text-anchor="middle" fill="#1a1f24" class="ann">186 within ±0.5</text>
+  <text x="561.6" y="55.5" text-anchor="end" fill="#2a78d6" font-weight="600" class="ann">191 cells better by more than 0.5</text>
+  <text x="52" y="16" fill="#1a1f24" font-weight="600" font-size="12.5" class="paneltitle">hit-rate change, miniatures against the density climber (percentage points)</text>
+  <text x="726" y="232" text-anchor="end" fill="#5b6572">417 cells, sorted →</text>
+</svg>
+<figcaption>Fig. 20c — The miniatures against the density climber on the unweighted corpus, one
+  run per cell, sorted by the change.</figcaption>
+</figure>
+<p>Across 417 cells of 77 unweighted traces the miniatures average 0.55 points above the density
+  climber, and they fall more than a point below LRU on 11 cells where the density climber does
+  on 23; on §10.4's trap gallery they average 5.3 points above it. The losses have three causes.
+  The window lands on one of the five sizes, so a narrow peak between two of them gets the nearer
+  one's value. A copy has held its window from the start and never pays for a move, which costs
+  the cache the entries the move displaces: when a large window leads for two or three samples
+  early on, the cache makes a round trip that the copies never priced, and charging the leader for
+  the distance fixes those traces but loses more on others. And a copy hundreds of times smaller
+  than the cache can rank a larger window first just after the cache fills.</p>
+<p>Below 4096 the copies would have to sample a larger share of the keys to stay meaningful;
+  there they measure better than the reactive law, at a cost not yet measured. Weighted caches
+  keep the density climber, because the copies' entries all weigh one.</p>
+
 <h2 id="s10"><a class="hl" href="#s10">10 · The evidence</a></h2>
 <p class="chapterlede">Claims about an adaptive policy are only as good as the
   discipline behind their measurement, so this chapter opens with the method, then
   gives the results: real-trace corpus, weighted caches, and the constructed trap
-  gallery with each family's defense.</p>
+  gallery with each family's defense. They measure the density climber; §9.5 measures the
+  miniatures against it.</p>
 
 <h3 id="s10-1"><a class="hl" href="#s10-1">10.1 How this design is measured</a></h3>
 <div class="box sans measurement-key">
@@ -4841,8 +4981,10 @@ window = max(window + step, 0.02·C)</pre>
 <p>Feed it only hits that resident capacity earned. Below the sizes where per-region
   statistics work, run the simple reactive climber instead. Every remaining constant
   has a measured reason behind it (§9.4).</p>
-<p>That is the goal-audited density climber; with the reactive tier
-  beneath it, it ships as the window climber. Going deeper:
+<p>That is the goal-audited density climber, which sizes weighted caches. An unweighted cache
+  above 4096 entries measures instead of inferring: five sampled copies of its policy at fixed
+  windows report what each split would have hit, and the window follows the best (§9.5). With
+  the reactive tier beneath them, they ship as the window climber. Going deeper:
   <code>WindowClimber.java</code> is the implementation, one plain
   class whose comments cross-reference these chapters; the trap gallery regenerates
   from deterministic generators bundled with the simulator; the appendix holds the

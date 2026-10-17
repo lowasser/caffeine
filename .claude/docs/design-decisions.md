@@ -127,7 +127,8 @@ explicit `Weigher.singletonWeigher()`, which needs unwrapping `AsyncWeigher` to 
 that same extra warmup allocation. `BoundedLocalCacheTest.isWeighted_onlyWhenWeightsVary` pins the
 cases answered correctly.
 
-**The climber has three size tiers, in the configured maximum's native units.** Weight units
+**The climber has three size tiers, in the configured maximum's native units, and the weigher
+picks the controller above 4096.** Weight units
 are deliberate: the weighted stress track included about 200 entries of 25–100MB in a 10GB
 cache and scored 14 wins / no losses. A later comparison on 18 byte-weighted trace cells found
 no consistent reactive advantage at low resident counts. Grow-only entry-count selection gave
@@ -140,18 +141,21 @@ Many tiny entries under a small weight bound land on reactive, which remains saf
 |---|---|---|
 | ≤512 | Slow reactive: grow first, minimum initial step 2, decay 0.995 rather than 0.98, period stretch capped at 4× | Integer windows and noisy samples make an initial shrink a no-op and prevent later reversal. |
 | 513–4096 | Standard reactive | Density was near-neutral below ~2048 (+0.12–0.24pp), but lost up to 10pp on corda+loop at 513–1024. |
-| >4096 | Goal-audited density | Added about 125pp across the large cells of the 48-trace set while accepting small frequency-trace regressions. |
+| >4096, unweighted | Miniatures: five sampled copies at 1/20/40/60/80% windows, the window following the fewest discounted misses | +0.55pp mean against the probe machine over 417 cells of 77 traces (191 up, 40 down) and +5.31pp on the trap battery: the copies measure the windows the cache is not using. |
+| >4096, weighted | Goal-audited density | Added about 125pp across the large cells of the 48-trace set while accepting small frequency-trace regressions. The copies hold unit-weight entries. |
 
-The gates are `SLOW_ADAPT_THRESHOLD` and `DENSITY_THRESHOLD`; slow tuning uses
-`SLOW_ADAPT_DECAY_RATE` and `SLOW_ADAPT_RATIO_CAP`.
+The gates are `SLOW_ADAPT_THRESHOLD` and `DENSITY_THRESHOLD`, with `MiniatureClimber.appliesTo`
+taking an unweighted cache above the latter; slow tuning uses `SLOW_ADAPT_DECAY_RATE` and
+`SLOW_ADAPT_RATIO_CAP`.
 
 **Density compares regions within one sample.** It uses
 `ln((windowHits / windowMaximum) / (mainHits / (maximum - windowMaximum)))`, with a step
 proportional to error (`DENSITY_GAIN = 0.03`), capped at `MAX_STEP_FRACTION` (30% of maximum).
 This avoids the cross-sample workload swings
 that obscure reactive gradients on a flat hit-rate curve, but it is average resident density,
-not marginal value. Its equilibrium depends on the starting window; ghosts would supply a
-different signal but were rejected for cost. Extending density below 4096, even with the probe
+not marginal value. Its equilibrium depends on the starting window; the miniatures supply a
+different signal for unweighted caches ([hill-climber](hill-climber.md) §4), and per-entry
+ghosts were rejected for cost. Extending density below 4096, even with the probe
 machine, lost 1.3pp on `cs@563`. Kickoff, regret, anneal, and wide-start variants traded one
 small-cache trap for another rather than removing the bias.
 
@@ -258,7 +262,7 @@ at 26%. The sketch reinflates on schedule at half fill; the window it drove to d
 which is why the old acceptance ("a transient that self-heals as the cache fills") was wrong. Don't
 weaken the gate back to the sketch's initialization alone, and don't latch it. The unlatched form
 is what closes the `setMaximum` growth case, and it is two field reads under `evictionLock`. Pinned
-by `BoundedLocalCacheTest.adapt_partiallyFilled_holdsWindow` / `adapt_filled_climbsWindow`.
+by `BoundedLocalCacheTest.adapt_partiallyFilled_holdsWindow` / `adapt_filled_releasesTheHold`.
 
 **Climber `adjustment` is a multi-cycle carry-over, not stale state.** `increaseWindow` /
 `decreaseWindow` transfer at most `QUEUE_TRANSFER_THRESHOLD` (e.g. 1000) nodes per maintenance

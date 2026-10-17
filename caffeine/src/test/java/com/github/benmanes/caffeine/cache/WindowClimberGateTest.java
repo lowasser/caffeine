@@ -28,15 +28,17 @@ import com.google.errorprone.annotations.Var;
 /**
  * Behavioral pins for the window climber on adversarial workload shapes, a fast deterministic
  * subset of the {@code /climber-gate} battery. Each cell drives a real cache single-threaded with
- * a seeded synthetic stream and asserts a hit-rate bar sized to separate the healthy machine from
+ * a seeded synthetic stream and asserts a hit-rate bar sized to separate the healthy climber from
  * a named failure mode, with several points of margin for the admission tiebreak's noise. The
  * full battery, its sentinels, and the real-trace corpus remain the merge-time gate; these pins
  * exist so a regression in the properties adversarial review kept breaking (audit-clock
  * liveness and escape from constructed traps) fails a build instead of waiting for the next manual
  * run.
  * <p>
- * Deliberately not {@code @CacheSpec}-parameterized: the subject is one configuration (an
- * unweighted bounded cache above the density-tier threshold) under fixed workloads.
+ * Deliberately not {@code @CacheSpec}-parameterized: the subjects are two configurations above
+ * the reactive tier under fixed workloads, an unweighted cache, whose window the miniatures size,
+ * and a unit-weighted one, which the probe machine sizes. A window pinned at the floor fails
+ * every cell in both.
  *
  * @author ben.manes@gmail.com (Ben Manes)
  */
@@ -47,16 +49,21 @@ final class WindowClimberGateTest {
    * The whisper trap: a hot core lives in main, a reuse band at distance 3,000 is window-only,
    * and a whisper of distance-100 pairs keeps the window earning just above the starvation bar so
    * no blind-corner probe arms. Pure density clamps the window at the floor forever (~11 points
-   * below achievable); the equilibrium audit is what escapes. Guards audit-clock liveness and the
-   * sighted-false-equilibrium escape.
+   * below achievable); the equilibrium audit is what escapes, and the miniatures see the band's
+   * misses directly. Guards audit-clock liveness and the sighted-false-equilibrium escape.
    */
   @Test
   void whisper() {
-    double hitRate = run(new Workload(/* seed= */ 20_260_726, /* requests= */ 4_000_000,
-        /* hotKeys= */ 3_000, /* hotRate= */ 0.631, /* bandRate= */ 0.1434,
-        /* bandDistance= */ 3_000, /* whisperRate= */ 0.0038, /* whisperDistance= */ 100));
-    // healthy ~66.8 (spread under 0.1); the floor pin scores ~55
-    assertWithMessage("whisper trap escape").that(hitRate).isGreaterThan(62.0);
+    for (boolean weighted : new boolean[] {false, true}) {
+      double hitRate = run(new Workload(/* seed= */ 20_260_726, /* requests= */ 4_000_000,
+          /* hotKeys= */ 3_000, /* hotRate= */ 0.631, /* bandRate= */ 0.1434,
+          /* bandDistance= */ 3_000, /* whisperRate= */ 0.0038, /* whisperDistance= */ 100),
+          weighted);
+      // healthy ~67.7 with the miniatures and ~66.7 with the probe machine (spread under 0.1); the
+      // floor pin scores ~55.5, as does the probe machine without audits
+      assertWithMessage("whisper trap escape (weighted: %s)", weighted)
+          .that(hitRate).isGreaterThan(62.0);
+    }
   }
 
   /**
@@ -67,39 +74,53 @@ final class WindowClimberGateTest {
    */
   @Test
   void positionJamControl() {
-    double hitRate = run(new Workload(/* seed= */ 20_260_801, /* requests= */ 4_000_000,
-        /* hotKeys= */ 3_000, /* hotRate= */ 0.631, /* bandRate= */ 0.1434,
-        /* bandDistance= */ 3_000, /* whisperRate= */ 0.015_75, /* whisperDistance= */ 100));
-    // healthy ~66.9 (spread under 0.1); a jammed or missteered machine scores ~56
-    assertWithMessage("position-jam control").that(hitRate).isGreaterThan(62.0);
+    for (boolean weighted : new boolean[] {false, true}) {
+      double hitRate = run(new Workload(/* seed= */ 20_260_801, /* requests= */ 4_000_000,
+          /* hotKeys= */ 3_000, /* hotRate= */ 0.631, /* bandRate= */ 0.1434,
+          /* bandDistance= */ 3_000, /* whisperRate= */ 0.015_75, /* whisperDistance= */ 100),
+          weighted);
+      // healthy ~68.0 with the miniatures and ~67.0 with the probe machine (spread under 0.1); a
+      // jammed, missteered or floor-pinned climber scores ~56
+      assertWithMessage("position-jam control (weighted: %s)", weighted)
+          .that(hitRate).isGreaterThan(62.0);
+    }
   }
 
   /**
    * The moat: a hot set large enough to be capacity-limited digs a hit-rate valley between the
    * resting window and a window-only reuse band beyond it, and a whisper keeps the corner sighted
-   * so only the audit layer may act. Every walk crosses terrain that dips below the rate it armed
-   * on, so the crash abort decides whether the far bank is reachable at all. Guards the
-   * equilibrium audit's valley crossing: with the audit layer off the machine rests on the near
-   * bank. The crash persistence and the retention of the position it finds move this cell by a few
-   * points, so {@link WindowClimberTest} pins them.
+   * so only the probe machine's audit layer may act. Every walk crosses terrain that dips below
+   * the rate it armed on, so the crash abort decides whether the far bank is reachable at all.
+   * Guards the equilibrium audit's valley crossing: with the audit layer off the probe machine
+   * rests on the near bank. The crash persistence and the retention of the position it finds move
+   * this cell by a few points, so {@link WindowClimberTest} pins them.
    */
   @Test
   void moat() {
-    double hitRate = run(new Workload(/* seed= */ 20_260_801, /* requests= */ 4_000_000,
-        /* hotKeys= */ 4_000, /* hotRate= */ 0.55, /* bandRate= */ 0.20,
-        /* bandDistance= */ 4_000, /* whisperRate= */ 0.0038, /* whisperDistance= */ 100));
-    // healthy ~60.5 (spread under 0.2); with the audit layer off the valley is absorbing and the
-    // machine rests on the near bank at 46.2 (deterministic)
-    assertWithMessage("moat valley crossing").that(hitRate).isGreaterThan(53.0);
+    for (boolean weighted : new boolean[] {false, true}) {
+      double hitRate = run(new Workload(/* seed= */ 20_260_801, /* requests= */ 4_000_000,
+          /* hotKeys= */ 4_000, /* hotRate= */ 0.55, /* bandRate= */ 0.20,
+          /* bandDistance= */ 4_000, /* whisperRate= */ 0.0038, /* whisperDistance= */ 100),
+          weighted);
+      // healthy ~62.3 with the miniatures and ~60.5 with the probe machine (spread under 0.1); with
+      // the audit layer off the valley is absorbing and the probe machine rests on the near bank
+      // at 46.1, as the floor pin does
+      assertWithMessage("moat valley crossing (weighted: %s)", weighted)
+          .that(hitRate).isGreaterThan(53.0);
+    }
   }
 
-  /** Drives the workload through a real cache, single-threaded, and returns the hit rate. */
-  private static double run(Workload workload) {
-    Cache<Long, Boolean> cache = Caffeine.newBuilder()
+  /**
+   * Drives the workload through a real cache, single-threaded, and returns the hit rate. A
+   * unit-weighted cache selects the probe machine, and an unweighted one the miniatures.
+   */
+  private static double run(Workload workload, boolean weighted) {
+    Caffeine<Object, Object> builder = Caffeine.newBuilder()
         .executor(Runnable::run)
-        .initialCapacity(MAXIMUM)
-        .maximumSize(MAXIMUM)
-        .build();
+        .initialCapacity(MAXIMUM);
+    Cache<Long, Boolean> cache = weighted
+        ? builder.maximumWeight(MAXIMUM).weigher((Long key, Boolean value) -> 1).build()
+        : builder.maximumSize(MAXIMUM).<Long, Boolean>build();
     @Var long hits = 0;
     for (long i = 0; i < workload.requests; i++) {
       long key = workload.next(i);

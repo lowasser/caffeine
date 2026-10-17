@@ -29,7 +29,12 @@ import static com.github.benmanes.caffeine.cache.WindowClimber.Walk.AUDIT_CRASH_
 import static com.github.benmanes.caffeine.cache.WindowClimber.Walk.PROBE_WALK_BUDGET;
 import static com.google.common.truth.Truth.assertWithMessage;
 
+import java.util.BitSet;
+
 import com.github.benmanes.caffeine.cache.WindowClimber.DensityClimber;
+import com.github.benmanes.caffeine.cache.WindowClimber.MiniatureClimber;
+import com.github.benmanes.caffeine.cache.WindowClimber.ReactiveClimber;
+import com.google.errorprone.annotations.Var;
 
 /**
  * The window climber's state-machine invariants, asserted from the climber alone.
@@ -45,7 +50,7 @@ final class ClimberInvariants {
   private ClimberInvariants() {}
 
   /** Asserts every invariant that holds of the climber at rest between samples. */
-  static void assertInvariants(WindowClimber climber, long maximum) {
+  static void assertInvariants(WindowClimber climber, long maximum, boolean weighted) {
     assertWithMessage("counters are non-negative")
         .that(climber.sample.hits).isAtLeast(0);
     assertWithMessage("counters are non-negative")
@@ -66,9 +71,22 @@ final class ClimberInvariants {
     assertWithMessage("the step size is finite")
         .that(Double.isFinite(climber.tier.step.size)).isTrue();
 
+    @Var Class<?> tier = ReactiveClimber.class;
+    if (MiniatureClimber.appliesTo(maximum, weighted)) {
+      tier = MiniatureClimber.class;
+    } else if (DensityClimber.appliesTo(maximum)) {
+      tier = DensityClimber.class;
+    }
+    assertWithMessage("the tier is the one bound for this cache")
+        .that(climber.tier).isInstanceOf(tier);
+    assertWithMessage("the request path samples at the tier's rate")
+        .that(climber.sampleThreshold).isEqualTo(climber.tier.sampleThreshold());
+    if (climber.tier instanceof MiniatureClimber) {
+      assertMiniatureInvariants((MiniatureClimber) climber.tier);
+      return;
+    }
+
     var density = (climber.tier instanceof DensityClimber) ? (DensityClimber) climber.tier : null;
-    assertWithMessage("the tier is the one bound for this maximum")
-        .that(density != null).isEqualTo(DensityClimber.appliesTo(maximum));
     if (density == null) {
       return;
     }
@@ -203,4 +221,85 @@ final class ClimberInvariants {
           .that(density.anchor.rate).isAtMost(1.0);
     }
   }
+  /** Asserts the miniature tier's scoring state and each miniature's structure. */
+  private static void assertMiniatureInvariants(MiniatureClimber tier) {
+    assertWithMessage("the leader is a simulated window")
+        .that(tier.leader).isAtLeast(0);
+    assertWithMessage("the leader is a simulated window")
+        .that(tier.leader).isLessThan(tier.windows.length);
+    for (int i = 0; i < tier.misses.length; i++) {
+      assertWithMessage("the discounted misses are a finite count")
+          .that(tier.misses[i]).isAtLeast(0.0);
+      assertWithMessage("the discounted misses are a finite count")
+          .that(Double.isFinite(tier.misses[i])).isTrue();
+      assertWithMessage("a sample's misses are a count")
+          .that(tier.sampleMisses[i]).isAtLeast(0L);
+    }
+    var miniatures = tier.miniatures;
+    if (miniatures != null) {
+      for (var miniature : miniatures) {
+        assertMiniature(miniature);
+      }
+    }
+  }
+
+  /**
+   * Asserts that the miniature's regions are well-formed lists whose sizes it tracks, within their
+   * maximums, and that its table finds exactly the listed slots.
+   */
+  static void assertMiniature(Miniature miniature) {
+    int slots = miniature.hashes.length;
+    var listed = new BitSet(slots);
+    int[] sizes = new int[3];
+    for (int region = 0; region < sizes.length; region++) {
+      int sentinel = miniature.sentinel(region);
+      @Var int previous = sentinel;
+      for (int slot = miniature.next(sentinel); slot != sentinel; slot = miniature.next(slot)) {
+        assertWithMessage("a region links only slots").that(slot).isLessThan(slots);
+        assertWithMessage("a slot is in one region once").that(listed.get(slot)).isFalse();
+        assertWithMessage("a slot records its region")
+            .that(miniature.region(slot)).isEqualTo(region);
+        assertWithMessage("the links agree in both directions")
+            .that(miniature.prev(slot)).isEqualTo(previous);
+        listed.set(slot);
+        previous = slot;
+        sizes[region]++;
+      }
+      assertWithMessage("the links agree in both directions")
+          .that(miniature.prev(sentinel)).isEqualTo(previous);
+    }
+    assertWithMessage("the window's size is tracked")
+        .that(miniature.windowSize).isEqualTo(sizes[Miniature.WINDOW]);
+    assertWithMessage("the protected size is tracked")
+        .that(miniature.protectedSize).isEqualTo(sizes[Miniature.PROTECTED]);
+    assertWithMessage("the size is tracked")
+        .that(miniature.size).isEqualTo(listed.cardinality());
+    assertWithMessage("the window is within its maximum")
+        .that(miniature.windowSize).isAtMost(miniature.windowMaximum);
+    assertWithMessage("the protected region is within its maximum")
+        .that(miniature.protectedSize).isAtMost(miniature.protectedMaximum);
+    assertWithMessage("the miniature is within its maximum")
+        .that(miniature.size).isAtMost(miniature.maximum);
+    assertWithMessage("the next entry's slot is unused")
+        .that(listed.get(miniature.free)).isFalse();
+
+    int mask = miniature.table.length - 1;
+    @Var int indexed = 0;
+    for (int bucket = 0; bucket < miniature.table.length; bucket++) {
+      int entry = miniature.table[bucket];
+      if (entry == 0) {
+        continue;
+      }
+      int slot = entry - 1;
+      indexed++;
+      assertWithMessage("the table indexes only listed slots").that(listed.get(slot)).isTrue();
+      for (int i = miniature.hashes[slot] & mask; i != bucket; i = (i + 1) & mask) {
+        assertWithMessage("a lookup reaches its slot before an empty bucket")
+            .that((int) miniature.table[i]).isNotEqualTo(0);
+      }
+    }
+    assertWithMessage("the table indexes every listed slot")
+        .that(indexed).isEqualTo(miniature.size);
+  }
+
 }

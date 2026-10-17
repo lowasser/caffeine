@@ -58,6 +58,7 @@ import static com.github.benmanes.caffeine.cache.WindowClimber.Ladder.PROBE_BACK
 import static com.github.benmanes.caffeine.cache.WindowClimber.Ladder.PROBE_COMMITMENT_MID;
 import static com.github.benmanes.caffeine.cache.WindowClimber.ReactiveClimber.SLOW_ADAPT_RATIO_CAP;
 import static com.github.benmanes.caffeine.cache.WindowClimber.ReactiveClimber.SLOW_ADAPT_THRESHOLD;
+import static com.github.benmanes.caffeine.cache.WindowClimber.Reading.MAX_STEP_FRACTION;
 import static com.github.benmanes.caffeine.cache.WindowClimber.Reading.WINDOW_FLOOR_FRACTION;
 import static com.github.benmanes.caffeine.cache.WindowClimber.Step.STEP_PERCENT;
 import static com.github.benmanes.caffeine.cache.WindowClimber.Walk.PROBE_WALK_BUDGET;
@@ -192,6 +193,7 @@ import com.github.benmanes.caffeine.cache.SnapshotEntry.ExpirableWeightedEntry;
 import com.github.benmanes.caffeine.cache.SnapshotEntry.RefreshableExpirableEntry;
 import com.github.benmanes.caffeine.cache.SnapshotEntry.WeightedEntry;
 import com.github.benmanes.caffeine.cache.WindowClimber.DensityClimber;
+import com.github.benmanes.caffeine.cache.WindowClimber.MiniatureClimber;
 import com.github.benmanes.caffeine.cache.WindowClimber.Walk;
 import com.github.benmanes.caffeine.cache.stats.StatsCounter;
 import com.github.benmanes.caffeine.testing.Int;
@@ -3982,7 +3984,7 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
-      weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN}, keys = ReferenceType.STRONG,
+      weigher = {CacheWeigher.ZERO, CacheWeigher.TEN}, keys = ReferenceType.STRONG,
       values = ReferenceType.STRONG, stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED,
       expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
       refreshAfterWrite = Expire.DISABLED, loader = Loader.DISABLED,
@@ -4020,7 +4022,7 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
-      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      weigher = {CacheWeigher.ZERO, CacheWeigher.TEN}, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
       expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
       loader = Loader.DISABLED, removalListener = Listener.DISABLED,
@@ -4206,7 +4208,7 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
-      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      weigher = {CacheWeigher.ZERO, CacheWeigher.TEN}, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
       expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
       loader = Loader.DISABLED, removalListener = Listener.DISABLED,
@@ -4240,7 +4242,7 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
-      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      weigher = {CacheWeigher.ZERO, CacheWeigher.TEN}, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
       expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
       loader = Loader.DISABLED, removalListener = Listener.DISABLED,
@@ -4272,7 +4274,7 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
-      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      weigher = {CacheWeigher.ZERO, CacheWeigher.TEN}, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
       expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
       loader = Loader.DISABLED, removalListener = Listener.DISABLED,
@@ -4304,7 +4306,7 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
-      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      weigher = {CacheWeigher.ZERO, CacheWeigher.TEN}, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
       expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
       loader = Loader.DISABLED, removalListener = Listener.DISABLED,
@@ -4342,7 +4344,7 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
-      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      weigher = {CacheWeigher.ZERO, CacheWeigher.TEN}, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
       expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
       loader = Loader.DISABLED, removalListener = Listener.DISABLED,
@@ -4380,7 +4382,7 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
-      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      weigher = {CacheWeigher.ZERO, CacheWeigher.TEN}, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
       expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
       loader = Loader.DISABLED, removalListener = Listener.DISABLED,
@@ -4418,7 +4420,7 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
-      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      weigher = {CacheWeigher.ZERO, CacheWeigher.TEN}, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
       expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
       loader = Loader.DISABLED, removalListener = Listener.DISABLED,
@@ -4458,7 +4460,7 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
-      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      weigher = {CacheWeigher.ZERO, CacheWeigher.TEN}, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
       expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
       loader = Loader.DISABLED, removalListener = Listener.DISABLED,
@@ -4494,7 +4496,7 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
-      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      weigher = {CacheWeigher.ZERO, CacheWeigher.TEN}, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
       expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
       loader = Loader.DISABLED, removalListener = Listener.DISABLED,
@@ -4529,7 +4531,7 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
-      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      weigher = {CacheWeigher.ZERO, CacheWeigher.TEN}, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
       expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
       loader = Loader.DISABLED, removalListener = Listener.DISABLED,
@@ -4562,7 +4564,7 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
-      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      weigher = {CacheWeigher.ZERO, CacheWeigher.TEN}, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
       expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
       loader = Loader.DISABLED, removalListener = Listener.DISABLED,
@@ -4591,7 +4593,7 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
-      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      weigher = {CacheWeigher.ZERO, CacheWeigher.TEN}, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
       expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
       loader = Loader.DISABLED, removalListener = Listener.DISABLED,
@@ -4608,6 +4610,61 @@ final class BoundedLocalCacheTest {
     assertThat(density.walk).isNull();
     assertThat(cache.climber().adjustment()).isEqualTo(0);
     assertThat(Double.isNaN(cache.climber().tier.step.size)).isFalse();
+  }
+
+  @ParameterizedTest
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY, keys = ReferenceType.STRONG,
+      values = ReferenceType.STRONG, maximumSize = Maximum.FULL, weigher = CacheWeigher.DISABLED)
+  void adapt_largeUnweightedCache_replaysSampledKeys(BoundedLocalCache<Int, Int> cache) {
+    // An unweighted cache above the density threshold replays the requests for its sampled keys
+    // into the miniatures, under the hash that the sketch counted them by: the insertion misses in
+    // every copy and the read hits in every copy
+    cache.setMaximumSize(2 * DENSITY_THRESHOLD);
+    cache.frequencySketch().ensureCapacity(cache.maximum());
+    cache.recordReads();
+    var tier = (MiniatureClimber) cache.climber().tier;
+    @Var int i = 0;
+    while (!MiniatureClimber.isSampled(FrequencySketch.hash(Int.valueOf(i)),
+        tier.sampleThreshold)) {
+      i++;
+    }
+    var key = Int.valueOf(i);
+
+    assertThat(cache.put(key, key)).isNull();
+    cache.cleanUp();
+    assertThat(tier.miniatures).isNotNull();
+    assertThat(tier.sampleMisses).asList().containsExactly(1L, 1L, 1L, 1L, 1L);
+
+    assertThat(cache.get(key)).isEqualTo(key);
+    cache.cleanUp();
+    assertThat(tier.sampleMisses).asList().containsExactly(1L, 1L, 1L, 1L, 1L);
+    assertThat(cache.frequencySketch().frequency(key)).isEqualTo(2);
+  }
+
+  @ParameterizedTest
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY, keys = ReferenceType.STRONG,
+      values = ReferenceType.STRONG, maximumSize = Maximum.FULL, weigher = CacheWeigher.DISABLED)
+  void adapt_largeUnweightedCache_followsTheMiniatures(BoundedLocalCache<Int, Int> cache) {
+    // The copy at an 80% window missed least, so the window grows toward it by the capped step,
+    // and the transfers the cycle cannot finish carry over
+    cache.setMaximumSize(2 * DENSITY_THRESHOLD);
+    for (int i = 0; i < DENSITY_THRESHOLD; i++) {
+      assertThat(cache.put(Int.valueOf(i), Int.valueOf(i))).isNull();
+    }
+    cache.cleanUp();
+    var tier = (MiniatureClimber) cache.climber().tier;
+    long[] sampleMisses = {9, 9, 9, 9, 1};
+    System.arraycopy(sampleMisses, 0, tier.sampleMisses, 0, sampleMisses.length);
+    cache.climber().sample.hits = cache.maximum();
+    long windowMaximum = cache.windowMaximum();
+
+    cache.climb();
+
+    long moved = cache.windowMaximum() - windowMaximum;
+    assertThat(tier.leader).isEqualTo(4);
+    assertThat(moved).isGreaterThan(0L);
+    assertThat(moved + cache.climber().adjustment())
+        .isEqualTo((long) (MAX_STEP_FRACTION * cache.maximum()));
   }
 
   @ParameterizedTest
@@ -4656,22 +4713,23 @@ final class BoundedLocalCacheTest {
 
     assertThat(cache.estimatedSize()).isEqualTo(residents);
     assertThat((long) local.frequencySketch().sampleSize).isLessThan(local.maximum());
+    assertThat(local.climber().sample.previousHitRate).isEqualTo(0.0);
     assertThat(local.windowMaximum()).isEqualTo(windowMaximum);
     assertThat(cache).isValid();
   }
 
   @Test
   @SuppressWarnings("CheckReturnValue")
-  void adapt_filled_climbsWindow() {
+  void adapt_filled_releasesTheHold() {
     // The hold releases where the lazy sketch initialization already sat, so the same hinted
-    // cache adapts once it has filled.
+    // cache adapts once it has filled: it closes a sample, where a held one is discarded. Whether
+    // the window then moves is the tier's decision.
     Cache<Integer, Boolean> cache = Caffeine.newBuilder()
         .executor(Runnable::run)
         .initialCapacity(256)
         .maximumSize(8192)
         .build();
     var local = asBoundedLocalCache(cache);
-    long windowMaximum = local.windowMaximum();
 
     for (int i = 0; i < (int) (2 * local.maximum()); i++) {
       cache.put(i, Boolean.TRUE);
@@ -4681,7 +4739,7 @@ final class BoundedLocalCacheTest {
     cache.cleanUp();
 
     assertThat(cache.estimatedSize()).isEqualTo(local.maximum());
-    assertThat(local.windowMaximum()).isNotEqualTo(windowMaximum);
+    assertThat(local.climber().sample.previousHitRate).isGreaterThan(0.0);
   }
 
   @ParameterizedTest

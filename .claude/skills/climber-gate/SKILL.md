@@ -36,6 +36,12 @@ generator revision, arguments and seeds, since historical instances can differ.
   -Dcaffeine.simulator.admission.0=Always -Dcaffeine.simulator.report.format=csv`.
   Always pass `admission.0=Always` — the default admission list includes `Clairvoyant`, which
   materializes the whole trace.
+- **The table measures the probe machine, which the product now keeps for weighted caches.**
+  Above 4096 the product sizes an unweighted cache with the miniature climber, so a plain
+  `simulator:run` on the battery measures the miniatures, and the probe machine's bars do not
+  describe them. In the harness worktree every arm but `mini` gives the battery's caches the
+  probe machine (the port reproduced the recorded `hybrid` rows bit for bit), and `mini` is the
+  shipped unweighted tier.
 - `probe.py <trace> --size N` is the per-cell verdict instrument: fresh LRU / Belady /
   best-static-window anchors, the real cache's hit rate, and a `TRAP?` flag when the gap to the
   ceiling is under −3pp. Run it from the repo root (or set `CAF_TREE`).
@@ -143,7 +149,8 @@ generator revision, arguments and seeds, since historical instances can differ.
   double the audit clock, one-sample audit aborts), `noretest` (a veto's return never re-tests the claim that sent it, the pre-2026-08-19 arrival), `flatroom` (the pre-2026-08-03 room rule,
   measuring the flat restart magnitude while the walk strode up to 4× it), and `staleclaim` (the
   pre-2026-08-03 stand-down, which left the goal metric smoothing across a regime shift) — the A/B
-  arms for landed fixes without checking out history. One withdrawn candidate remains,
+  arms for landed fixes without checking out history. `mini` gives the unweighted caches the
+  miniatures, as the product does. One withdrawn candidate remains,
   `parkbound` (end an audit's park with its shield instead of holding to the next audit — battery
   mean +0.08 and real-corpus neutral). It was proposed to reduce the cost of more frequent
   audits, with an estimated gain of "+1.3..2.0 uniformly on all three `shieldtrap` seeds".

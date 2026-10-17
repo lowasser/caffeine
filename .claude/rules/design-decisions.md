@@ -226,9 +226,15 @@ Details: [async synchronous view](../docs/design-decisions.md#async-synchronous-
   across maintenance cycles; a new sample replaces it. Transient negative policy weights can
   move region targets out of range; do not clamp the quota.
 - Tiers use the configured maximum in native weight/entry units: slow reactive through 512,
-  standard reactive through 4096, density above 4096. Density uses a 2% floor, 4× maximum
-  sample period, gain 0.03, and 30% step cap. The reactive tier has no such floor; extending
-  its runs requires revisiting that assumption.
+  standard reactive through 4096, and above 4096 the miniatures for an unweighted cache and
+  density for a weighted one. Density uses a 2% floor, 4× maximum sample period, gain 0.03, and
+  30% step cap. The reactive tier has no such floor; extending its runs requires revisiting that
+  assumption.
+- The miniatures read both admission estimates from the cache's sketch at the contest; estimates
+  kept from each entry's request are a fidelity defect. The leader is the copy with the fewest
+  discounted misses, a tie keeping it. A switch charge, nine copies and miniatures below 4096 were
+  priced and held ([hill-climber](../docs/hill-climber.md) §5). Removals and expiry are not
+  mirrored into the copies.
 - Density is resident-only and uses region setpoints, not occupancy. Preserve blind-corner
   probing, the refractory ladder, and the below-floor lift. A starved large region does not
   justify a probe. Count available samples before calling a slow descent defective.
@@ -237,7 +243,8 @@ Details: [async synchronous view](../docs/design-decisions.md#async-synchronous-
   return retests, and confirm/refractory rules; do not unify them by appearance.
 - Keep SLRU and its 80/20 split with one-hit promotion. Alternative splits, promotion gates,
   and plain-LRU main space have been measured. Probation is fixed near 19.8%; window growth
-  borrows protected capacity, not probation.
+  borrows protected capacity, not probation. Borrowing probation reaches LRU on recency-heavy
+  traces but costs the high-window cloud-physics cells up to 3pp (`hill-climber.md` §5).
 - Use same-stream policies (LRU, static windows, ARC) to assess generic headroom. A specialized
   policy's additional request categories or prefix dependencies are a separate information
   advantage; OPT's future knowledge is another. Neither explains away losses to the same-stream

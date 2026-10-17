@@ -16,11 +16,13 @@ the algorithm and its evidence. Internal QA logistics — test and fuzzer names,
 gate tooling — stay out of it and live here and in `rules/testing.md`.
 
 Naming: the **window climber** is the whole controller (`WindowClimber`); its tiers are each named
-for their steering signal — the **reactive climber** (≤4096, cross-sample ΔHR) and the **density
-climber** (>4096, within-sample density ratio). The density tier in full is a **goal-audited density
-climber**: density steers, probes rescue its blind corners, and the goal-metric layer (anchor, guard
-rail, equilibrium audits) polices what density cannot judge. "density arm/tier" below always means
-the steering component, not the whole machine.
+for their steering signal — the **reactive climber** (≤4096, cross-sample ΔHR), the **miniature
+climber** (unweighted caches >4096, the misses of scaled-down copies at fixed windows) and the
+**density climber** (weighted caches >4096, within-sample density ratio). The density tier in full
+is a **goal-audited density climber**: density steers, probes rescue its blind corners, and the
+goal-metric layer (anchor, guard rail, equilibrium audits) polices what density cannot judge.
+"density arm/tier" below always means the steering component, not the whole machine, and the
+**probe machine** means the whole goal-audited density climber.
 
 The organising result of the original failure atlas — the steering rule rests where
 `capacityShare = hitShare`, not at the hit-rate optimum — is §2.1's identity, and the
@@ -90,6 +92,12 @@ Constraints that shape everything:
   that cell by +24); (b) **blindness** —
   a region earning ~nothing has an unmeasurable density, and the signal will happily hold or push
   it further into nothing forever.
+- **Counterfactual misses (the miniature climber, unweighted caches >4096):** scaled-down copies
+  of the cache at fixed windows replay a hash sample of the requests and count their misses, and
+  the window follows the copy that misses least. It measures the windows the cache is not using,
+  so it needs neither density's average nor live exploration. Weaknesses: the window lands on a
+  grid point, a copy never pays for the move that the cache pays for, and a small copy can
+  mis-rank (§4).
 - **Signal hygiene (what feeds the counters):** hits are recorded in `onAccess` (read-buffer
   drained, so real hits are ~5% lossy single-threaded — the drain was historically triggered only
   by the offer *after* the fill; the buffer now reports full on the filling offer so the loss is
@@ -959,7 +967,10 @@ and both single-law arms are continuous. On real traces the sign inverts, so the
 *below* the boundary and the reactive tier is the loser there. Half the cliff is not in the steering
 law at all — the tier gate switches the sample period along with it. The placement is set by the
 worst case rather than the mean, and it currently has a single defending cell; if that trace were
-ever judged unrepresentative the interval below the boundary reopens at once.
+ever judged unrepresentative the interval below the boundary reopens at once. For an unweighted
+cache the switch is now reactive to miniature, and the loser below it is again the reactive tier:
+`strad_p8` reads 82.41 at 4096 and 85.84 at 4097, where the miniatures at 4096 would read 85.53
+(§5, the miniatures below 4096).
 
 What the boundary also gates is the *layer*, and that is worth more than the difference between the
 two laws. A terrain whose response is **flat then a cliff** carries no gradient at all in the region
@@ -1009,7 +1020,63 @@ alongside: a failed probe undoes a correct descent in one capped move, which is 
 the cells absorb; and what a plant prices is the walk back after a regime change, which is tens of
 millions of requests for a large cache.
 
-## 4. The shipped design (the probe machine, >4096)
+## 4. The shipped design (>4096)
+
+Above 4096 the weigher picks the tier: an unweighted cache uses the miniature climber, and a
+weighted one the probe machine, since the copies hold unit-weight entries.
+
+### The miniature climber (unweighted)
+
+The window moves to the size whose miniature misses least. A miniature is a scaled-down copy of
+the cache's policy at one window size: window, probation and protected regions at fixed sizes,
+probation as fixed as the cache's, admitting by the cache's own sketch. Five copies sit at windows
+of 1/20/40/60/80% (the first is the initial geometry), each of `min(512, maximum/64)` slots, and
+replay the requests for a hash sample of the keys (`hash · 0x9e3779b9` below a threshold, unsigned)
+whose share of the keys is the copy's capacity over the maximum. Each copy counts its misses over a
+sample of one maximum's requests. The totals are discounted by 63/64 per sample, a horizon of 64
+maxima; the leader is the copy with the fewest discounted misses, a tie keeping it; and the window
+moves toward the leader's size through the ordinary resize, at most 30% of the maximum per sample.
+No density steering, probe, audit, park or anchor runs on these caches.
+
+- **State.** Each slot is an int packing its region's list links (12 bits each) and the region,
+  beside the key's sketch hash and a linear-probing table at half load: about 12 bytes a slot, and
+  about 31 KB for five copies of 512 whatever the maximum. The copies are allocated on the first
+  sampled request, after the sketch initializes at half occupancy, and allocate nothing after.
+- **Admission reads the sketch at the contest**, both estimates, as the cache's does. The sketch is
+  shared: the cache increments it once per request and the copies only read it. A request-indexed
+  draw shared by every copy breaks the hash-flood tie.
+- **What it buys.** Over 417 cells of 77 unweighted traces in ten families (LRU between 2% and 90%
+  and more than 0.5pp from the next size up; seed 1) it reads +0.55 mean and +0.42 median against
+  the probe machine, 191 cells up by more than 0.5pp and 40 down, and 11 cells more than 1pp below
+  LRU against the probe machine's 23. It is +0.80 on the 217 cells that span at least 128 sample
+  periods (one down). Screens: the 83-trap battery +5.31 (71 up, one down), thirteen real
+  density-tier cells +1.52 (none down), the thin-signal floors +1.62, and the Qwen prefix-cache
+  traces with fresh keys +1.30.
+- **Known losses.**
+  - *A peak between grid points.* The window lands on a copy's size, so a narrow peak gets the
+    nearer copy's value: `needle_wide` 25.95 and `needle` 26.79 against the probe machine's 28.56
+    and 27.15, peaks at 44–45% between the 40% and 60% copies. Both fail their gate bars (§5,
+    nine copies).
+  - *A short early lead.* A copy has held its window since the start and never pays for a move,
+    which costs the cache the entries it displaces. When a large window leads for two or three
+    samples and 1% leads after, the cache follows and pays to come back: `cp_w097@524288` reads
+    67.13 against the probe machine's 69.63 and a static best of 72.42 at 1%. The worst cells
+    against the probe machine are of this kind (`P2@524288` −3.4, `w083@524288` −3.0,
+    `proj_0@524288` −2.7, `w097@524288` −2.4). A charge for the move fixes them and loses more
+    elsewhere (§5).
+  - *A small copy ranking a larger window first* where the initial 1% is best: just after
+    `DS1@2M` fills (28.66 against 29.11), and below 4096 on `multi1` (§5).
+- **Gaps.** Explicit removals and expirations are not mirrored into the copies. The CPU cost is
+  unsettled: a noisy first `EvictionBenchmark` round, on which every request misses, read −4 to
+  −10% at 5K–16K entries and −2 to −3% at 64K–1M on an earlier layout, and a paired run on a quiet
+  machine is still owed.
+- **Pins.** `MiniatureTest` (request-by-request agreement with a linked-set model), the miniature
+  section of `WindowClimberTest` (geometry, the sampled share, the leader rule and its tie, the
+  decay's switch point, the step cap), `BoundedLocalCacheTest.adapt_largeUnweightedCache_*`,
+  `ClimberInvariants`' structure checks, and the unweighted half of `WindowClimberGateTest`, whose
+  cells read 12–16pp above a window held at the floor.
+
+### The probe machine (weighted)
 
 Non-starved samples are the pure density step. The additions:
 
@@ -1230,7 +1297,7 @@ Non-starved samples are the pure density step. The additions:
    reaches 12,285 requests against a 2,560 period). `WindowClimber.discardSample` closes it on
    the same period `determineAdjustment` uses, so the invariant holds unchanged and the cold
    prefix a first real sample can inherit is bounded by one period. Pinned by
-   `BoundedLocalCacheTest.adapt_partiallyFilled_holdsWindow` and its `adapt_filled_climbsWindow`
+   `BoundedLocalCacheTest.adapt_partiallyFilled_holdsWindow` and its `adapt_filled_releasesTheHold`
    pair, and the gate's half of the maximum by `adapt_largeCache_climbAppliesProbeEntryStride`
    and `adapt_largeCache_climbAppliesDownProbeStride`.
 
@@ -1756,8 +1823,9 @@ rather than a rule for this shape.
   from the host's actual window coordinate. The expensive replicated controller remains rejected.
   Equal RNG seeds still do not give its arms request-indexed common draws, so MiniSim should not be
   described as a fully paired counterfactual oracle.
-- **Learners over sampled miniatures: better on quality, rejected on cost.** A learner over the
-  registered MiniSim miniatures (fixed-probation copies of about 100 entries fed a 1/R key sample)
+- **Learners over sampled miniatures: the information shipped, this realization did not.** A
+  learner over the registered MiniSim miniatures (fixed-probation copies of about 100 entries fed a
+  1/R key sample)
   that keeps a discounted miss total per arm over a 64·maximum horizon and moves the host window to
   the leader gains a median of about 3.7pp over `product.Caffeine` on the gate battery, with no row
   worse than about 1pp, and 0.5 to 1.1pp on eighteen real density-tier cells (simulator host,
@@ -1771,9 +1839,11 @@ rather than a rule for this shape.
   stress at 512, −1.4 and −3.6 on `slowswap`. Its maximal coupling of consecutive picks buys fewer
   moves and no hit rate over a deterministic leader. The registered per-epoch argmin chases
   alternation, losing `phases_d050`, `widepin` and `rep_r6` by 6 to 12pp to either learner with
-  memory. Rejected as a product mechanism on costs that grow with the arm count or the maximum:
-  per-entry nodes and an eviction loop for each miniature (only the sketch and a key table can be
-  shared across arms), miniatures sized in proportion to large maxima, and a grid to choose. Kept
+  memory. This realization was rejected on costs that grow with the arm count or the maximum:
+  per-entry nodes and an eviction loop for each miniature, miniatures sized in proportion to large
+  maxima, and a grid to choose. The miniature climber (§4) keeps the leader, the horizon and a
+  five-point grid and drops the rest: primitive slots of about 12 bytes, copies capped at 512
+  slots, and the cache's sketch shared rather than copied. Kept
   as `/audit-regret`'s ghost, the simulator's `minisim-leader`, because it is an online policy
   rather than a hindsight one: it can exceed every fixed window on a phased trace (39.3 against
   33.5 on the corda stress at 512), and its copies' misses at each sample say which window that
@@ -1804,6 +1874,58 @@ rather than a rule for this shape.
   archived until one exists. Whole-file transplants and a public `SimulatorAdmissionRandom` API
   are rejected. A future consumer needing exact randomized pairing must first show that both the
   draw count and request-index digest match.
+
+### The miniature climber's other forms
+
+Measured on the 417-cell corpus of §4 against the probe machine, seed 1, with the battery, real,
+floor and prefix-cache screens.
+
+- **Estimates kept from each entry's latest request: a fidelity defect.** Storing a slot's
+  estimate when it is requested, and halving them all when the sketch ages, spares a contest its
+  sketch reads. The stored estimate lacks the increments that other keys' collisions add while the
+  entry waits in probation, so on a heavily loaded sketch a copy admits candidates that the cache
+  rejects, and on large-footprint traces that tilts the ranking toward large windows. Reading both
+  estimates at the contest moved `DS1@2M` from 25.99 to 28.66 (its copies then rank 1% first from
+  the third sample, as the static curve does), `proj_0@1M` from 54.07 to 57.44 and `w097@524288`
+  from 65.69 to 67.13.
+- **Larger copies.** Copies of 4092 slots on the 49 cells the first form lost read −1.17 against
+  the probe machine where 512 slots read −1.24, and `DS1@2M` fell to −8.4: sample volume is not
+  the mechanism.
+- **A charge for changing the leader.** A copy never pays for a move, so the ski-rental rule
+  charges a change of leader α misses per slot between the two copies' windows. At α = 1 it fixes
+  the short early leads (`w097@524288` 72.48 against a 72.42 static best, `proj_0@1M` 58.63,
+  `DS1@2M` 29.54) and nets nothing: +0.56 against the probe machine, 191 up and 47 down, where the
+  plain leader reads +0.55, 191 and 40. It holds 1% where a large window wins. On a low-hit-rate
+  trace the per-sample lead is a few misses, and the discount caps a lead at 64 samples of it, so
+  the lead can stay below the charge at any length: systor −0.49 (18 of 39 cells down) against
+  +0.49 without it, and `w104@524288` 34.74 against LRU's 39.52. Charging only for the first ten
+  samples, about the sketch's first aging, keeps most of the early fix and still nets +0.02 against
+  the plain leader (43 up, 38 down), −0.12 on the battery (seven down, none up), with 29 cells more
+  than 1pp below LRU against 11. The cost of a move is the one quantity the copies cannot see. It
+  runs about one miss per slot on `cp_w097` and less on OLTP, so no fixed charge fits both; a form
+  that could pass would measure it from the cache.
+- **Nine copies at 10% steps.** They fix the narrow peaks (`needle_wide` +8.8, `needle` +5.3),
+  mis-rank near neighbors elsewhere (`moat_h7800` −1.1, `ghostclaim` −0.75, `mainsat` −0.7,
+  `metronome` −0.7, all above their bars), and read +0.05 over five on the corpus (29 up, 16 down)
+  for 1.8× the replay work and about 55 KB of copies. Five stay until the replay cost is measured.
+- **Refining within an arm, or pairing with the density climber.** The best window between grid
+  points is worth at most 0.18pp on the real traces. The probe machine is no corrector there: on
+  the 49 cells the first form lost it averages 1.01pp below the best static window (worst −3.81)
+  and beats it on three, and running it beside the copies would bring back the live exploration
+  they remove.
+- **The miniatures below 4096: better on quality, held on cost.** On 53 small cells (LIRS,
+  cache2k and gradle traces at 500–4000 entries, the corda + loop stress across both reactive
+  boundaries, `strad_p8` at 4096 and 4097; four seeds, and every cell that moves by more than
+  0.5pp moves one way on all four) a copy
+  floor of 128 slots reads +0.80 against the reactive tier (28 up, 3 down), 64 slots +0.76 and 32
+  slots +0.65: cache2k +1.5 to +1.7 (14 of 16 up, none down), gradle +1.3, and the step at
+  4096/4097 closed. The reactive tier sits 1–2pp below LRU on the recency-heavy small cells
+  (`web07@1000` 49.40 against LRU's 50.41 and a 53.73 static best, where the copies read 53.67).
+  The losses are `multi1`, whose best window is the initial 1% and where small copies rank a
+  larger one first (−1.0, −2.0 and −4.3 at 500 entries as the floor falls from 128 to 32 slots),
+  and `scan@2000`, where the reactive climber beats every static window (95.19 against 93.81; the
+  copies 94.68). A meaningful copy samples a larger share of a small cache's keys, 1/16 at 500
+  entries with the 32-slot floor against 1/64 from 2048 up, and that replay cost is unmeasured.
 
 ### Cheaper forms of the veto's return re-test
 
@@ -2070,6 +2192,38 @@ confirms larger windows on every seed). So the ungated rules help the traces who
 anyway and charge the ones whose right move is to stay; the fill-drop gate removes the first problem
 and still fails on the second. Warm-up stays as it is; a rule that could pass needs an early move
 that neither parks its landing nor shifts the later audits.
+
+### Letting the window grow into probation
+
+`increaseWindow` stops when protected is exhausted, so probation keeps about 19.8% and the window
+tops out near 80.2%. On recency-heavy traffic the static curve keeps rising past that point to
+LRU's level (To-C@185364 43.96 at an 80% window, 45.01 at 90%, 45.74 at 99%, against LRU's 45.76;
+Coder@262144 54.46 to 55.41), and with fresh-key replays the shipped climber sits at the cap there,
+so the cap is most of the converged gap to LRU on those cells. Two forms were built, both growing
+the window into probation down to a 1% floor once protected is exhausted and refilling probation
+first when it shrinks:
+
+- Any command may borrow probation: To-C@185364 +1.5 and Coder@262144 +0.5 in steady state,
+  widepin +4.0 and phases_d050 +4.9, but cp_w097 −2.1, cp_w100 −0.8, cp_w098 −0.5, Coder@16384
+  −0.6 and To-B@16384 −0.4, the mixture family −0.1 to −0.5 on every seed, metronome −1.7, and
+  cp_w050 planted at 80% −3.2. Density steering carries the window past the cap on cp_w097 as it
+  does on To-C (it averages 66% there against the shipped 50%), so it cannot tell the trace that
+  wants 99% from the one whose share-matching misreads it.
+- Only hit-rate evidence may borrow (an audit walk's upward step, or the reactive tier), and an
+  audit at the cap walks up while density presses up: To-C@185364 +2.0 and Coder@262144 +0.7, and
+  the controls, balloonflip and the descent row recover, but cp_w097 −2.9, cp_w098 −3.0 and
+  cp_w100 −2.4. Up-audits at the cap confirm noise and park above it (cp_w098 spends 88 of 132
+  samples past the cap, 56 of them parked), and they replace the down-audits that correct those
+  cells' high-window bias. The mixture losses are unchanged, because the shipped audit walks now
+  stride past the cap into probation and evict its frequency core before they fail.
+
+Past the cap every signal the machine has is at its weakest: density reads high, a failed walk
+destroys the frequency core that probation holds, and a gain of 1–2pp sits inside the per-sample
+noise an audit must clear (about 1.8pp on To-C@185364). The cap stays. A form that could pass needs
+exploration past it whose failure does not cost probation's contents, and a confirmation that a
+1–2pp gain can clear. Where the curve past the cap is a cliff rather than a slope (a constructed
+`s_probcapgeo` shape: every reachable window 18–20, a 90–95% window 55 against LRU's 54.7), nothing
+below the cliff signals the climb, so range alone cannot reach it.
 
 ### Neither main-space knob is worth adapting
 
@@ -2832,6 +2986,11 @@ controls and §6's decision-replay protocol, with its own source binding and val
   half-faithful); `product.Caffeine` is the only arbiter until a faithful reference
   lands. The climber-class extraction that was to enable one has happened
   (`WindowClimber`), so a reference is now a port, not a redesign — still unbuilt.
+- **A fix's diagnostic set must hold the cells the fix can hurt.** The miniature climber's switch
+  charge was tuned on the uncharged arm's losers plus a partial run over small cells, where α = 1
+  read +0.55 against −0.18 uncharged. None of the cells a charge hurts were in it, since an
+  uncharged leader already serves them, and the full corpus netted nothing (§5). Choose a knob on
+  the whole corpus, or on a set that includes the cells the knob changes in either direction.
 - **Judge climber terrain on the object-rate column, not the byte panel.** The weighted anchor
   degenerates bit-for-bit to the classic form on unit-weight traces, so the unweighted record
   stands, but the byte track answers a different question and its win/loss counts move for reasons

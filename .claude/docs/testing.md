@@ -477,11 +477,14 @@ fix is to delete the now-dead branch, not to test it.)
 
 - Climber behavioral pins — `WindowClimberGateTest`: a three-cell deterministic subset of the
   `/climber-gate` battery (whisper escape, position-jam control, moat valley crossing) run as
-  plain JUnit in the standard suite (~5s, seeded synthetic streams, generous bars). Each cell's
-  bar is calibrated against a measured *broken* value, not against drift: the moat cell reads 60.5
-  healthy and 46.2 with the audit layer ablated, and is barred at 53. A cell whose
-  healthy-to-broken separation is under ~5pp belongs in the manual battery instead, where it is
-  adjudicated on an N=8 mean (`whisper_mod_a12` is the worked example: 2pp of separation and
+  plain JUnit in the standard suite (~6s, seeded synthetic streams, generous bars). Each cell runs
+  twice above the reactive tier: on an unweighted cache, whose window the miniatures size, and on a
+  unit-weighted one, which the probe machine sizes. A singleton weigher counts as unweighted, so
+  the weighted run needs a lambda. Each cell's bar is calibrated against a measured *broken* value,
+  not against drift: the moat cell reads 62.3 with the miniatures and 60.5 with the probe machine,
+  46.1 with the audit layer ablated or the window pinned at the floor, and is barred at 53. A cell
+  whose healthy-to-broken separation is under ~5pp belongs in the manual battery instead, where it
+  is adjudicated on an N=8 mean (`whisper_mod_a12` is the worked example: 2pp of separation and
   already below LRU, so any CI bar there is loose or flaky). The demoflood cell left on that rule:
   its live-baseline verdict read 70.3 against 70.9 healthy (2026-12), so probe adjudication is
   pinned by `WindowClimberTest`'s `probeEnding_*` tests and by demoflood in the manual battery. It

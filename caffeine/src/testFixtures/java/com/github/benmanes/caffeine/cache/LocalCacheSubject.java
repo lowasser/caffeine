@@ -271,7 +271,7 @@ public final class LocalCacheSubject extends Subject {
 
   @SuppressWarnings("MathClampDouble")
   private <K, V> void checkHillClimber(BoundedLocalCache<K, V> bounded) {
-    assertInvariants(bounded.climber(), bounded.maximum());
+    assertInvariants(bounded.climber(), bounded.maximum(), bounded.isWeighted());
     if (bounded.frequencySketch().isNotInitialized()) {
       return;
     }
@@ -279,7 +279,10 @@ public final class LocalCacheSubject extends Subject {
     @Var long effectiveSampleSize = bounded.frequencySketch().sampleSize;
     long maximum = bounded.maximum();
     // Mirror the adaptive sample-period gate in WindowClimber#determineAdjustment
-    if (maximum > DENSITY_THRESHOLD) {
+    if ((maximum > DENSITY_THRESHOLD) && !bounded.isWeighted()) {
+      // Large unweighted caches run the miniature climber on a period of one maximum
+      effectiveSampleSize = Math.min(maximum, bounded.frequencySketch().sampleSize);
+    } else if (maximum > DENSITY_THRESHOLD) {
       // Large caches run the density climber on a short period, capped by the sketch's own
       // entry-denominated sample (mirrors determineAdjustment's saturated multiply)
       @Var long period = SAMPLE_MULTIPLIER * maximum;

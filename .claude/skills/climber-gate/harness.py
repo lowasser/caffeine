@@ -235,6 +235,18 @@ FLAGS = '''
         && (DENSITY_TIER || DENS_10X || DensityClimber.appliesTo(maximum));
   }
 
+  /**
+   * mini: the miniatures size unweighted caches above 4096, as shipped. Every other variant gives
+   * those caches the probe machine, so its arms and the gate table's rows measure the machine the
+   * weighted caches still use.
+   */
+  static final boolean MINI = VARIANT.equals("mini");
+
+  /** Whether the miniatures size this cache's window, honoring the harness tier override. */
+  static boolean isMiniature(long maximum, boolean weighted) {
+    return MINI && MiniatureClimber.appliesTo(maximum, weighted);
+  }
+
 '''
 
 TRACE = '''      if (DEBUG) {
@@ -287,8 +299,12 @@ EDITS = [
      "  static final double RESTART_THRESHOLD = 0.05d;\n" + FLAGS),
 
     ("tier-override", W,
-     "    tier = DensityClimber.appliesTo(maximum)\n",
-     "    tier = isDense(maximum)\n"),
+     "    if (MiniatureClimber.appliesTo(maximum, weighted)) {\n"
+     "      tier = new MiniatureClimber(maximum);\n"
+     "    } else if (DensityClimber.appliesTo(maximum)) {\n",
+     "    if (isMiniature(maximum, weighted)) {\n"
+     "      tier = new MiniatureClimber(maximum);\n"
+     "    } else if (isDense(maximum)) {\n"),
 
     ("trace", W,
      "      auditClock.tick(windowMax, Reading.stableBand(maximum));\n"

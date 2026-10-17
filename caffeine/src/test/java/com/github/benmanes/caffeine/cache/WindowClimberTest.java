@@ -28,6 +28,9 @@ import static com.github.benmanes.caffeine.cache.WindowClimber.Ladder.PROBE_BACK
 import static com.github.benmanes.caffeine.cache.WindowClimber.Ladder.PROBE_BACKOFF_MAX;
 import static com.github.benmanes.caffeine.cache.WindowClimber.Ladder.PROBE_COMMITMENT_DEEP;
 import static com.github.benmanes.caffeine.cache.WindowClimber.Ladder.PROBE_CRASH_ESCALATION;
+import static com.github.benmanes.caffeine.cache.WindowClimber.MiniatureClimber.MISS_DECAY;
+import static com.github.benmanes.caffeine.cache.WindowClimber.MiniatureClimber.PERCENT_WINDOWS;
+import static com.github.benmanes.caffeine.cache.WindowClimber.MiniatureClimber.SAMPLE_MIX;
 import static com.github.benmanes.caffeine.cache.WindowClimber.RESTART_THRESHOLD;
 import static com.github.benmanes.caffeine.cache.WindowClimber.Rates.DEVIATION_SEED;
 import static com.github.benmanes.caffeine.cache.WindowClimber.Reading.DENSITY_EPSILON;
@@ -40,10 +43,16 @@ import static com.github.benmanes.caffeine.cache.WindowClimber.Walk.AUDIT_CONFIR
 import static com.github.benmanes.caffeine.cache.WindowClimber.Walk.AUDIT_CRASH_PERSISTENCE;
 import static com.github.benmanes.caffeine.cache.WindowClimber.Walk.PROBE_WALK_BUDGET;
 import static com.google.common.truth.Truth.assertThat;
+import static java.util.Objects.requireNonNull;
+
+import java.util.Arrays;
+import java.util.Random;
 
 import org.junit.jupiter.api.Test;
 
 import com.github.benmanes.caffeine.cache.WindowClimber.DensityClimber;
+import com.github.benmanes.caffeine.cache.WindowClimber.MiniatureClimber;
+import com.github.benmanes.caffeine.cache.WindowClimber.ReactiveClimber;
 import com.github.benmanes.caffeine.cache.WindowClimber.Walk;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.Var;
@@ -54,7 +63,9 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
  * The white-box tests for the window climber's tiers and probe machine. The cache applies the
  * returned {@code adjustment} by transferring entries between the regions, so these drive
  * {@link WindowClimber#determineAdjustment} directly with the caller's evolving window size;
- * {@code BoundedLocalCacheTest}'s adapt tests cover the transfer plumbing.
+ * {@code BoundedLocalCacheTest}'s adapt tests cover the transfer plumbing. The reactive and density
+ * tiers are resized as a weighted cache's, since an unweighted cache above the density threshold
+ * uses the miniature tier, which has a section of its own.
  *
  * @author ben.manes@gmail.com (Ben Manes)
  */
@@ -68,10 +79,10 @@ final class WindowClimberTest {
   @Test
   void resized_seedsByTier() {
     var climber = new WindowClimber();
-    climber.resized(512);
+    climber.resized(512, /* weighted= */ true);
     assertThat(climber.tier.step.size).isEqualTo(STEP_PERCENT * 512);
 
-    climber.resized(MAXIMUM);
+    climber.resized(MAXIMUM, /* weighted= */ true);
     var density = (DensityClimber) climber.tier;
     assertThat(climber.tier.step.size).isEqualTo(-STRIDE);
     assertThat(density.starvation.rung).isEqualTo(PROBE_BACKOFF_INITIAL);
@@ -88,7 +99,7 @@ final class WindowClimberTest {
     density.refractoryLeft = 5;
     climber.carryOver(100);
 
-    climber.resized(MAXIMUM);
+    climber.resized(MAXIMUM, /* weighted= */ true);
     var resetDensity = (DensityClimber) climber.tier;
     assertThat(resetDensity.walk).isNull();
     assertThat(climber.adjustment()).isEqualTo(0);
@@ -106,7 +117,7 @@ final class WindowClimberTest {
     climber.recordMiss();
     climber.sample.previousHitRate = 0.5;
 
-    climber.resized(MAXIMUM);
+    climber.resized(MAXIMUM, /* weighted= */ true);
     assertThat(climber.sample.hits).isEqualTo(0);
     assertThat(climber.sample.misses).isEqualTo(0);
     assertThat(climber.sample.windowHits).isEqualTo(0);
@@ -137,7 +148,7 @@ final class WindowClimberTest {
     // density climber runs on min(4·maximum, sketch). A 16,400-request feed sits between the
     // two periods, so it decides above the boundary and holds at it. The tier gate, exact.
     var reactive = new WindowClimber();
-    reactive.resized(DENSITY_THRESHOLD);
+    reactive.resized(DENSITY_THRESHOLD, /* weighted= */ true);
     reactive.sample.hits += 8192;
     reactive.sample.misses += 8208;
     reactive.determineAdjustment(DENSITY_THRESHOLD, /* windowMaximum= */ 41,
@@ -146,7 +157,7 @@ final class WindowClimberTest {
     assertThat(reactive.sample.hits).isEqualTo(8192);
 
     var density = new WindowClimber();
-    density.resized(DENSITY_THRESHOLD + 1);
+    density.resized(DENSITY_THRESHOLD + 1, /* weighted= */ true);
     density.sample.hits += 5000;
     density.sample.misses += 5000;
     density.determineAdjustment(DENSITY_THRESHOLD + 1, /* windowMaximum= */ 41,
@@ -187,7 +198,7 @@ final class WindowClimberTest {
     // climber idles
     long maximum = Long.MAX_VALUE - 100;
     var climber = new WindowClimber();
-    climber.resized(maximum);
+    climber.resized(maximum, /* weighted= */ true);
     climber.sample.hits += 500_000;
     climber.sample.misses += 500_000;
     climber.determineAdjustment(maximum, /* windowMaximum= */ maximum / 100,
@@ -202,7 +213,7 @@ final class WindowClimberTest {
     // from its initial magnitude, capped at the ratio limit (a zeroed step on a zero-capacity
     // cache degenerates to ratio one rather than poisoning the arithmetic)
     var climber = new WindowClimber();
-    climber.resized(512);
+    climber.resized(512, /* weighted= */ true);
     climber.sample.hits += 500;
     climber.sample.misses += 500;
     climber.determineAdjustment(512, /* windowMaximum= */ 5,
@@ -222,7 +233,7 @@ final class WindowClimberTest {
     assertThat(climber.sample.hits).isEqualTo(0);
 
     var empty = new WindowClimber();
-    empty.resized(0);
+    empty.resized(0, /* weighted= */ true);
     empty.tier.step.size = 0.0;
     empty.sample.misses += 999;
     empty.determineAdjustment(0, /* windowMaximum= */ 0,
@@ -239,14 +250,14 @@ final class WindowClimberTest {
   void stepDecayRate_boundary_isTheSlowAdaptThreshold() {
     // 512 decays at the slow rate, 513 at the standard rate. The small-cache tuning's edge
     var slow = new WindowClimber();
-    slow.resized(512);
+    slow.resized(512, /* weighted= */ true);
     double slowSeed = slow.tier.step.size;
     reactiveSampleAt(slow, 512, /* hits= */ 500, /* misses= */ 501);
     reactiveSampleAt(slow, 512, /* hits= */ 505, /* misses= */ 496);
     assertThat(slow.tier.step.size).isWithin(1.0e-9).of(0.995 * slowSeed);
 
     var stock = new WindowClimber();
-    stock.resized(513);
+    stock.resized(513, /* weighted= */ true);
     double stockSeed = stock.tier.step.size;
     reactiveSampleAt(stock, 513, /* hits= */ 500, /* misses= */ 501);
     reactiveSampleAt(stock, 513, /* hits= */ 505, /* misses= */ 496);
@@ -258,7 +269,7 @@ final class WindowClimberTest {
     // a hit rate change of exactly zero keeps the bold driver's direction, and a change of
     // exactly the restart threshold re-anneals the decayed step to its full magnitude
     var climber = new WindowClimber();
-    climber.resized(2048);
+    climber.resized(2048, /* weighted= */ true);
     double seed = climber.tier.step.size;
     reactiveSampleAt(climber, 2048, /* hits= */ 500, /* misses= */ 501);
     reactiveSampleAt(climber, 2048, /* hits= */ 500, /* misses= */ 501);
@@ -3406,7 +3417,7 @@ final class WindowClimberTest {
   @Test
   void mediumTier_usesSketchPeriodAndStandardDecay() {
     var climber = new WindowClimber();
-    climber.resized(2048);
+    climber.resized(2048, /* weighted= */ true);
     double seed = climber.tier.step.size;
 
     for (int i = 0; i < 500; i++) {
@@ -3441,7 +3452,7 @@ final class WindowClimberTest {
     // the reactive climber's two remaining decisions: a worsening sub-crash sample reverses the
     // bold driver, and a crash-scale change re-anneals the decayed step to its full magnitude
     var climber = new WindowClimber();
-    climber.resized(2048);
+    climber.resized(2048, /* weighted= */ true);
     double seed = climber.tier.step.size;
     assertThat(seed).isEqualTo(-STEP_PERCENT * 2048);
 
@@ -3469,6 +3480,174 @@ final class WindowClimberTest {
         protectedMax(2048, 200), /* sketchSampleSize= */ 1001);
   }
 
+  /* --------------- Miniatures --------------- */
+
+  @Test
+  void resized_largeUnweighted_usesMiniatures() {
+    // the miniatures replace the density tier for unit-weight entries only, and the request path
+    // samples at the selected tier's rate, which is no sampling outside the miniature tier
+    var climber = new WindowClimber();
+    climber.resized(DENSITY_THRESHOLD + 1, /* weighted= */ false);
+    assertThat(climber.tier).isInstanceOf(MiniatureClimber.class);
+    assertThat(climber.sampleThreshold).isGreaterThan(0);
+    assertThat(climber.sampleThreshold).isEqualTo(climber.tier.sampleThreshold());
+
+    climber.resized(DENSITY_THRESHOLD + 1, /* weighted= */ true);
+    assertThat(climber.tier).isInstanceOf(DensityClimber.class);
+    assertThat(climber.sampleThreshold).isEqualTo(0);
+
+    climber.resized(DENSITY_THRESHOLD, /* weighted= */ false);
+    assertThat(climber.tier).isInstanceOf(ReactiveClimber.class);
+    assertThat(climber.sampleThreshold).isEqualTo(0);
+  }
+
+  @Test
+  void miniatures_sampleTheCapacityShareOfKeys() {
+    // a miniature holds its capacity of sampled keys, so the share sampled is the capacity over
+    // the maximum: 1/64 while the capacity grows with the cache, and less once it is capped
+    for (long maximum : new long[] {MAXIMUM, 1L << 20}) {
+      var tier = new MiniatureClimber(maximum);
+      var random = new Random(maximum);
+      int trials = 4_000_000;
+      @Var int sampled = 0;
+      for (int i = 0; i < trials; i++) {
+        if (MiniatureClimber.isSampled(random.nextInt(), tier.sampleThreshold)) {
+          sampled++;
+        }
+      }
+      double expected = (double) tier.capacity / maximum;
+      assertThat((double) sampled / trials).isWithin(0.1 * expected).of(expected);
+    }
+    assertThat(new MiniatureClimber(MAXIMUM).capacity).isEqualTo(128);
+    assertThat(new MiniatureClimber(1L << 20).capacity).isEqualTo(512);
+  }
+
+  @Test
+  void miniatures_createdOnTheFirstSampledRequest() {
+    // the copies cost nothing until a sampled request arrives, and then each is the cache's
+    // geometry at its window size, with probation as fixed as the cache's
+    var climber = new WindowClimber();
+    climber.resized(MAXIMUM, /* weighted= */ false);
+    var tier = (MiniatureClimber) climber.tier;
+    var sketch = new FrequencySketch();
+    sketch.ensureCapacity(MAXIMUM);
+
+    climber.recordAccess(sampledHash(tier.sampleThreshold), sketch);
+    assertThat(tier.miniatures).isNull();
+
+    climber.recordAccess(sampledHash(0), sketch);
+    var copies = requireNonNull(tier.miniatures);
+    assertThat(copies).hasLength(PERCENT_WINDOWS.length);
+    long[] windows = new long[copies.length];
+    for (int i = 0; i < copies.length; i++) {
+      assertThat(copies[i].maximum).isEqualTo(128);
+      assertThat(copies[i].maximum - copies[i].windowMaximum - copies[i].protectedMaximum)
+          .isEqualTo(26);
+      windows[i] = copies[i].windowMaximum;
+    }
+    assertThat(windows).asList().containsExactly(2L, 26L, 51L, 77L, 102L).inOrder();
+    assertThat(tier.windows).asList()
+        .containsExactly(82L, 1638L, 3276L, 4915L, 6553L).inOrder();
+    // a first request misses in every copy
+    assertThat(tier.sampleMisses).asList().containsExactly(1L, 1L, 1L, 1L, 1L);
+  }
+
+  @Test
+  @SuppressWarnings("Varifier")
+  void miniatures_moveTowardTheFewestMisses_atMostTheMaximumStep() {
+    // the 40% copy missed least, so the window moves toward it by at most the maximum step per
+    // sample and holds on arrival
+    var climber = new WindowClimber();
+    climber.resized(MAXIMUM, /* weighted= */ false);
+    var tier = (MiniatureClimber) climber.tier;
+    long[] sampleMisses = {100, 80, 50, 60, 90};
+    System.arraycopy(sampleMisses, 0, tier.sampleMisses, 0, sampleMisses.length);
+    long step = (long) (MAX_STEP_FRACTION * MAXIMUM);
+
+    @Var long window = tier.windows[0];
+    miniatureSample(climber, window);
+    assertThat(tier.leader).isEqualTo(2);
+    assertThat(climber.adjustment()).isEqualTo(step);
+    assertThat(tier.sampleMisses).asList().containsExactly(0L, 0L, 0L, 0L, 0L);
+    assertThat(tier.misses[2]).isEqualTo(50.0);
+
+    window += step;
+    miniatureSample(climber, window);
+    assertThat(climber.adjustment()).isEqualTo(tier.windows[2] - window);
+
+    miniatureSample(climber, tier.windows[2]);
+    assertThat(tier.leader).isEqualTo(2);
+    assertThat(climber.adjustment()).isEqualTo(0);
+    assertThat(tier.misses[2]).isWithin(1e-9).of(50.0 * MISS_DECAY * MISS_DECAY);
+  }
+
+  @Test
+  void miniatures_tieKeepsTheLeader() {
+    // a fresh tier, whose copies all tie, holds the initial window; later a smaller window that
+    // only matches the leader's discounted misses does not take the lead
+    var climber = new WindowClimber();
+    climber.resized(MAXIMUM, /* weighted= */ false);
+    var tier = (MiniatureClimber) climber.tier;
+    miniatureSample(climber, tier.windows[0]);
+    assertThat(tier.leader).isEqualTo(0);
+    assertThat(climber.adjustment()).isEqualTo(0);
+
+    tier.leader = 4;
+    double[] misses = {5.0, 3.0, 5.0, 5.0, 3.0};
+    System.arraycopy(misses, 0, tier.misses, 0, misses.length);
+    miniatureSample(climber, tier.windows[4]);
+    assertThat(tier.misses[1]).isEqualTo(tier.misses[4]);
+    assertThat(tier.leader).isEqualTo(4);
+    assertThat(climber.adjustment()).isEqualTo(0);
+  }
+
+  @Test
+  void miniatures_discountedMissesFollowAShift() {
+    // after a long phase that favors the smallest window, a phase that reverses the misses moves
+    // the leader once the old phase's lead decays below the new one's, near ln 2 / (1 - decay)
+    // samples into it rather than at its first sample
+    var climber = new WindowClimber();
+    climber.resized(MAXIMUM, /* weighted= */ false);
+    var tier = (MiniatureClimber) climber.tier;
+    for (int i = 0; i < 1_000; i++) {
+      tier.sampleMisses[0] = 10;
+      tier.sampleMisses[4] = 20;
+      Arrays.fill(tier.sampleMisses, 1, 4, 30);
+      miniatureSample(climber, tier.windows[0]);
+    }
+    assertThat(tier.leader).isEqualTo(0);
+
+    @Var int switched = -1;
+    for (int i = 1; i <= 100; i++) {
+      tier.sampleMisses[0] = 20;
+      tier.sampleMisses[4] = 10;
+      Arrays.fill(tier.sampleMisses, 1, 4, 30);
+      miniatureSample(climber, tier.windows[tier.leader]);
+      if ((switched < 0) && (tier.leader == 4)) {
+        switched = i;
+      }
+    }
+    assertThat(switched).isEqualTo(45);
+  }
+
+  @Test
+  void miniatures_hugeMaximum_staysQuiescent() {
+    // a maximum this large samples no keys, and its period is bounded by the sketch's sample, so
+    // the tier idles at the initial window
+    long maximum = Long.MAX_VALUE - 100;
+    var climber = new WindowClimber();
+    climber.resized(maximum, /* weighted= */ false);
+    assertThat(climber.tier).isInstanceOf(MiniatureClimber.class);
+    assertThat(climber.sampleThreshold).isEqualTo(0);
+
+    climber.sample.hits += 500_000;
+    climber.sample.misses += 500_000;
+    climber.determineAdjustment(maximum, /* windowMaximum= */ maximum / 100,
+        /* mainProtectedMaximum= */ maximum / 2, /* sketchSampleSize= */ Integer.MAX_VALUE);
+    assertThat(climber.adjustment()).isEqualTo(0);
+    assertThat(climber.sample.hits).isEqualTo(500_000);
+  }
+
   /* --------------- The review's wall-sit scenario --------------- */
 
   @Test
@@ -3476,7 +3655,7 @@ final class WindowClimberTest {
   void walk_floorBlockedDownProbe_neverStridesUpAndUndoesOnExpiry() {
     var climber = new WindowClimber();
     long maximum = 1_048_576;
-    climber.resized(maximum);
+    climber.resized(maximum, /* weighted= */ true);
     var density = (DensityClimber) climber.tier;
     density.starvation.rung = PROBE_BACKOFF_MAX;
     double floor = WINDOW_FLOOR_FRACTION * maximum;
@@ -3575,9 +3754,25 @@ final class WindowClimberTest {
 
   /* --------------- Helpers --------------- */
 
+  /** Returns a hash that maps to this value under the sampling mix, so is sampled below it. */
+  private static int sampledHash(int value) {
+    @Var int inverse = SAMPLE_MIX;
+    for (int i = 0; i < 5; i++) {
+      inverse *= 2 - (SAMPLE_MIX * inverse);
+    }
+    return value * inverse;
+  }
+
+  /** Completes a miniature tier's sample with the window at the given size. */
+  private static void miniatureSample(WindowClimber climber, long window) {
+    climber.sample.hits += MAXIMUM;
+    climber.determineAdjustment(MAXIMUM, window,
+        protectedMax(MAXIMUM, window), /* sketchSampleSize= */ 10 * (int) MAXIMUM);
+  }
+
   private static WindowClimber makeClimber() {
     var climber = new WindowClimber();
-    climber.resized(MAXIMUM);
+    climber.resized(MAXIMUM, /* weighted= */ true);
     return climber;
   }
 

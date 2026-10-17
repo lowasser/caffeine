@@ -122,14 +122,20 @@ final class FrequencySketch {
    * @param e the element to count occurrences of
    * @return the estimated number of occurrences of the element; possibly zero but never negative
    */
-  @SuppressWarnings("Varifier")
   public int frequency(Object e) {
-    if (table == null) {
-      return 0;
-    }
+    return (table == null) ? 0 : frequencyByHash(hash(e));
+  }
 
+  /**
+   * Returns the estimated number of occurrences of the element with the given {@link #hash}, up to
+   * the maximum (15). The sketch must be initialized.
+   *
+   * @param blockHash the element's hash
+   * @return the estimated number of occurrences of the element; possibly zero but never negative
+   */
+  @SuppressWarnings("Varifier")
+  int frequencyByHash(int blockHash) {
     @Var int frequency = Integer.MAX_VALUE;
-    int blockHash = spread(e.hashCode());
     int counterHash = rehash(blockHash);
     int block = (blockHash >>> blockShift) << 3;
     int mask = table.length - 1;
@@ -151,13 +157,21 @@ final class FrequencySketch {
    *
    * @param e the element to add
    */
-  @SuppressWarnings({"ShortCircuitBoolean", "UnnecessaryLocalVariable"})
   public void increment(Object e) {
     if (table == null) {
       return;
     }
+    incrementByHash(hash(e));
+  }
 
-    int blockHash = spread(e.hashCode());
+  /**
+   * Increments the popularity of the element with the given {@link #hash}, as {@link #increment}
+   * does. The sketch must be initialized.
+   *
+   * @param blockHash the element's hash
+   */
+  @SuppressWarnings({"ShortCircuitBoolean", "UnnecessaryLocalVariable"})
+  void incrementByHash(int blockHash) {
     int counterHash = rehash(blockHash);
     int block = (blockHash >>> blockShift) << 3;
     int mask = table.length - 1;
@@ -187,6 +201,11 @@ final class FrequencySketch {
     if (added && (++size == sampleSize)) {
       reset();
     }
+  }
+
+  /** Returns the hash that locates the element's counters. */
+  static int hash(Object e) {
+    return spread(e.hashCode());
   }
 
   /** Applies a supplemental hash function to defend against a poor quality hash. */

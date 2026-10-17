@@ -15,6 +15,8 @@
  */
 package com.github.benmanes.caffeine.cache;
 
+import static com.github.benmanes.caffeine.cache.BoundedLocalCache.PERCENT_MAIN;
+import static com.github.benmanes.caffeine.cache.BoundedLocalCache.PERCENT_MAIN_PROTECTED;
 import static com.github.benmanes.caffeine.cache.WindowClimber.Rates.VETO_MARGIN_MIN;
 
 import org.jspecify.annotations.Nullable;
@@ -45,8 +47,18 @@ final class WindowClimber {
    * anchor records a well-performing position to return to if later adjustments reduce the hit
    * rate.
    *
+   * An unweighted cache of that size instead measures the alternatives directly. It replays the
+   * requests for a hash sample of the keys into miniature copies of itself at several window sizes
+   * [2] and moves the window to the size whose copy misses least, counting the misses that the move
+   * itself would cost, so it neither infers the hit rate of a split from densities nor explores one
+   * on the live cache. The copies share the cache's frequency sketch, since sampling by key keeps
+   * all of a key's requests and so its count, and are small enough that their cost falls with the
+   * cache's size.
+   *
    * [1] The Adaptive Window, From the Ground Up
    * https://ben-manes.github.io/caffeine/wiki/adaptive-window.html
+   * [2] Cache Modeling and Optimization using Miniature Simulations
+   * https://www.usenix.org/conference/atc17/technical-sessions/presentation/waldspurger
    */
 
   /** The change in hit rate large enough to trigger adaptation to a new workload. */
@@ -55,6 +67,8 @@ final class WindowClimber {
   final Sample sample;
   long adjustment;
   Climber tier;
+  /** The tier's {@link Climber#sampleThreshold}, read on every request. */
+  int sampleThreshold;
 
   /** Creates a climber whose tier is initialized by {@link #resized}. */
   @SuppressWarnings("NullAway.Init")
@@ -63,10 +77,15 @@ final class WindowClimber {
   }
 
   /** Selects the tier and resets adaptation state for the new maximum size. */
-  public void resized(long maximum) {
-    tier = DensityClimber.appliesTo(maximum)
-        ? new DensityClimber(maximum)
-        : new ReactiveClimber(maximum);
+  public void resized(long maximum, boolean weighted) {
+    if (MiniatureClimber.appliesTo(maximum, weighted)) {
+      tier = new MiniatureClimber(maximum);
+    } else if (DensityClimber.appliesTo(maximum)) {
+      tier = new DensityClimber(maximum);
+    } else {
+      tier = new ReactiveClimber(maximum);
+    }
+    sampleThreshold = tier.sampleThreshold();
     sample.reset();
     adjustment = 0;
   }
@@ -84,6 +103,13 @@ final class WindowClimber {
   /** Records a cache hit on an entry residing in the window or main space. */
   public void recordHit(boolean inWindow, boolean inProbation) {
     sample.recordHit(inWindow, inProbation);
+  }
+
+  /** Records a request for the key with this frequency sketch hash. */
+  public void recordAccess(int hash, FrequencySketch sketch) {
+    if (MiniatureClimber.isSampled(hash, sampleThreshold)) {
+      tier.replay(hash, sketch);
+    }
   }
 
   /** Returns a positive value to grow the admission window and a negative one to shrink it. */
@@ -128,6 +154,14 @@ final class WindowClimber {
 
     /** Returns the amount to adapt the window by. */
     public abstract long climb(Sample sample, long maximum, long windowMax, long mainProtectedMax);
+
+    /** Returns the unsigned bound below which a mixed hash is replayed, or zero if none are. */
+    int sampleThreshold() {
+      return 0;
+    }
+
+    /** Replays a sampled request for the key with this frequency sketch hash. */
+    void replay(int hash, FrequencySketch sketch) {}
   }
 
   /**
@@ -621,6 +655,116 @@ final class WindowClimber {
           ? r.flooredDescent()
           : stride;
       return step.commit(r.atLeastFloor(clamped));
+    }
+  }
+
+  /**
+   * A climber that moves the window to the size whose miniature misses least. Each miniature is a
+   * scaled-down copy of the cache at one window size, with probation as fixed as the cache's, that
+   * replays the requests for a hash sample of the keys, so the miniatures measure the hit rate of
+   * the window sizes that the cache is not using. The misses are discounted so that the choice
+   * follows a change in the workload, and a tie keeps the current choice.
+   * <p>
+   * The miniatures hold unit-weight entries, so a weighted cache uses the density climber.
+   */
+  static final class MiniatureClimber extends Climber {
+    /** The window sizes simulated, as percentages of the maximum; the first is the initial one. */
+    static final int[] PERCENT_WINDOWS = { 1, 20, 40, 60, 80 };
+    /** The capacity of a miniature in the largest caches. */
+    static final int MAXIMUM_MINIATURE = 512;
+    /** The fewest keys for each sampled key, bounding the share of the requests replayed. */
+    static final int MINIMUM_SAMPLING_INTERVAL = 64;
+    /** The fraction of the discounted misses retained at each sample, a horizon of 64 samples. */
+    static final double MISS_DECAY = 1.0d - (1.0d / 64);
+    /** An odd multiplier that decouples sampling from the hash bits that index the tables. */
+    static final int SAMPLE_MIX = 0x9e3779b9;
+
+    final long[] sampleMisses;
+    final int sampleThreshold;
+    final double[] misses;
+    final long[] windows;
+    final int capacity;
+
+    Miniature @Nullable [] miniatures;
+    int replays;
+    int leader;
+
+    MiniatureClimber(long maximum) {
+      super(maximum, /* grow= */ false);
+      capacity = (int) Math.min(MAXIMUM_MINIATURE, maximum / MINIMUM_SAMPLING_INTERVAL);
+      sampleThreshold = (int) (((long) capacity << 32) / maximum);
+      sampleMisses = new long[PERCENT_WINDOWS.length];
+      misses = new double[PERCENT_WINDOWS.length];
+      windows = new long[PERCENT_WINDOWS.length];
+      windows[0] = maximum - (long) (PERCENT_MAIN * maximum);
+      for (int i = 1; i < windows.length; i++) {
+        windows[i] = (long) ((PERCENT_WINDOWS[i] / 100.0d) * maximum);
+      }
+    }
+
+    /** Returns whether the miniatures size this cache's window. */
+    static boolean appliesTo(long maximum, boolean weighted) {
+      return !weighted && DensityClimber.appliesTo(maximum);
+    }
+
+    /** Returns whether the requests for the key with this hash are replayed. */
+    static boolean isSampled(int hash, int sampleThreshold) {
+      return Integer.compareUnsigned(hash * SAMPLE_MIX, sampleThreshold) < 0;
+    }
+
+    @Override
+    int sampleThreshold() {
+      return sampleThreshold;
+    }
+
+    @Override
+    public long samplePeriod(long maximum, int sketchSampleSize) {
+      return Math.min(maximum, sketchSampleSize);
+    }
+
+    @Override
+    void replay(int hash, FrequencySketch sketch) {
+      @Var var copies = miniatures;
+      if (copies == null) {
+        copies = newMiniatures();
+        miniatures = copies;
+      }
+      int draw = FrequencySketch.rehash(hash + replays++);
+      for (int i = 0; i < copies.length; i++) {
+        if (!copies[i].record(hash, sketch, draw)) {
+          sampleMisses[i]++;
+        }
+      }
+    }
+
+    @Override
+    @SuppressWarnings({"MathClampLong", "Varifier"})
+    public long climb(Sample sample, long maximum, long windowMax, long mainProtectedMax) {
+      for (int i = 0; i < misses.length; i++) {
+        misses[i] = (MISS_DECAY * misses[i]) + sampleMisses[i];
+        sampleMisses[i] = 0;
+      }
+      for (int i = 0; i < misses.length; i++) {
+        if (misses[i] < misses[leader]) {
+          leader = i;
+        }
+      }
+      long limit = (long) (Reading.MAX_STEP_FRACTION * maximum);
+      return Math.max(-limit, Math.min(limit, windows[leader] - windowMax));
+    }
+
+    /** Returns a miniature for each window size, sharing the initial geometry's probation. */
+    private Miniature[] newMiniatures() {
+      int initialWindow = capacity - (int) (PERCENT_MAIN * capacity);
+      int probation = capacity - initialWindow
+          - (int) (PERCENT_MAIN_PROTECTED * (capacity - initialWindow));
+      var copies = new Miniature[windows.length];
+      for (int i = 0; i < copies.length; i++) {
+        long scaled = Math.round((PERCENT_WINDOWS[i] / 100.0d) * capacity);
+        int window = (i == 0) ? initialWindow : (int) Math.min(capacity - probation, scaled);
+        copies[i] = new Miniature(capacity, window, capacity - window - probation);
+      }
+      return copies;
     }
   }
 

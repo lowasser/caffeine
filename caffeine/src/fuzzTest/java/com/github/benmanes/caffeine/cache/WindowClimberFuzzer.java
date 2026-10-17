@@ -17,6 +17,7 @@ package com.github.benmanes.caffeine.cache;
 
 import static com.github.benmanes.caffeine.cache.ClimberInvariants.assertInvariants;
 import static com.github.benmanes.caffeine.cache.WindowClimber.AuditClock.AUDIT_WAIT_INITIAL;
+import static com.github.benmanes.caffeine.cache.WindowClimber.MiniatureClimber.SAMPLE_MIX;
 import static com.google.common.truth.Truth.assertWithMessage;
 
 import org.jspecify.annotations.Nullable;
@@ -30,15 +31,18 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
 /**
  * A fuzzer that exercises the {@link WindowClimber} state machine with random sample sequences,
- * window positions, region geometries, and resizes. The caller-side realism is deliberate: the
- * cache applies a commanded adjustment through capped transfers, so the fuzzer applies each
- * adjustment partially (or not at all, a rail) and teleports the window within its legal range,
- * exactly the drift the climber must tolerate. The oracle checks the state-machine invariants
- * of {@link ClimberInvariants}, which the cache tests assert through the subject, after every
- * decision, plus the deferral-ownership rules, which compare a sample against the one before it
- * and so have no state-local mirror there.
+ * window positions, region geometries, resizes, and requests replayed into the miniatures, most of
+ * them sampled so that the miniature tier's copies fill and evict. The caller-side realism is
+ * deliberate: the cache applies a commanded adjustment through capped transfers, so the fuzzer
+ * applies each adjustment partially (or not at all, a rail) and teleports the window within its
+ * legal range, exactly the drift the climber must tolerate. The oracle checks the state-machine
+ * invariants of {@link ClimberInvariants}, which the cache tests assert through the subject, after
+ * every decision, plus the deferral-ownership rules, which compare a sample against the one before
+ * it and so have no state-local mirror there.
  */
 final class WindowClimberFuzzer {
+  /** Maps a value below a tier's sampling threshold to a hash that the tier samples. */
+  private static final int INVERSE_MIX = inverse(SAMPLE_MIX);
 
   // These tests require the environment variable JAZZER_FUZZ=1 to try new input arguments
 
@@ -46,9 +50,12 @@ final class WindowClimberFuzzer {
   @SuppressWarnings("MathClampLong")
   void climb(FuzzedDataProvider data) {
     @Var long maximum = pickMaximum(data);
+    @Var boolean weighted = data.consumeBoolean();
     var climber = new WindowClimber();
-    climber.resized(maximum);
-    assertInvariants(climber, maximum);
+    climber.resized(maximum, weighted);
+    assertInvariants(climber, maximum, weighted);
+    var sketch = new FrequencySketch();
+    sketch.ensureCapacity(1024);
 
     @Var long windowMax = maximum / 100;
     @Var long carryOver = climber.adjustment();
@@ -57,12 +64,15 @@ final class WindowClimberFuzzer {
       if (data.consumeInt(0, 7) == 0) {
         // an occasional user resize, sometimes crossing tiers, resets the machine wholesale
         maximum = pickMaximum(data);
-        climber.resized(maximum);
+        weighted = data.consumeBoolean();
+        climber.resized(maximum, weighted);
         windowMax = Math.min(windowMax, maximum);
         carryOver = climber.adjustment();
-        assertInvariants(climber, maximum);
+        assertInvariants(climber, maximum, weighted);
         continue;
       }
+
+      replay(climber, sketch, data);
 
       // teleport within the legal range occasionally: transfers lag commands, and expiration or
       // weight changes move the realized position independently of the climber's requests
@@ -92,7 +102,7 @@ final class WindowClimberFuzzer {
       long mainProtected = data.consumeLong(0, Math.max(0, maximum - windowMax));
       int sketchSample = data.consumeInt(4, 1_000_000);
       climber.determineAdjustment(maximum, windowMax, mainProtected, sketchSample);
-      assertInvariants(climber, maximum);
+      assertInvariants(climber, maximum, weighted);
       if (density != null) {
         checkDeferralOwnership(density, probing, starvationRung, auditRung, auditWait);
         checkRetestOwnership(density, anchorWindow);
@@ -119,6 +129,21 @@ final class WindowClimberFuzzer {
       windowMax = (applied >= 0)
           ? (windowMax + Math.min(applied, maximum - windowMax))
           : (windowMax + Math.max(applied, -windowMax));
+    }
+  }
+
+  /**
+   * Records requests for a small key space, most of them sampled ones: a sampled hash is the
+   * inverse image under the sampling mix of a value below any tier's threshold.
+   */
+  private static void replay(WindowClimber climber, FrequencySketch sketch,
+      FuzzedDataProvider data) {
+    int requests = data.consumeInt(0, 256);
+    for (int i = 0; i < requests; i++) {
+      int key = data.consumeInt(0, 4_096);
+      int hash = data.consumeBoolean() ? (key * INVERSE_MIX) : FrequencySketch.spread(key);
+      sketch.incrementByHash(hash);
+      climber.recordAccess(hash, sketch);
     }
   }
 
@@ -199,5 +224,14 @@ final class WindowClimberFuzzer {
       climber.sample.probationHits += probationHits;
       climber.sample.misses += misses;
     }
+  }
+
+  /** Returns the multiplicative inverse of an odd integer modulo 2^32, by Newton's iteration. */
+  static int inverse(int odd) {
+    @Var int inverse = odd;
+    for (int i = 0; i < 5; i++) {
+      inverse *= 2 - (odd * inverse);
+    }
+    return inverse;
   }
 }
