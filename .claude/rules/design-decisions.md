@@ -232,9 +232,9 @@ Details: [async synchronous view](../docs/design-decisions.md#async-synchronous-
   assumption.
 - The miniatures read both admission estimates from the cache's sketch at the contest; estimates
   kept from each entry's request are a fidelity defect. The leader is the copy with the fewest
-  discounted misses, a tie keeping it. A switch charge, nine copies and miniatures below 4096 were
-  priced and held ([hill-climber](../docs/hill-climber.md) §5). Removals and expiry are not
-  mirrored into the copies.
+  discounted misses, a tie keeping it. A switch charge, a confirmed lead, a smaller step cap,
+  nine copies and miniatures below 4096 were priced and held
+  ([hill-climber](../docs/hill-climber.md) §5). Removals and expiry are not mirrored into the copies.
 - Density is resident-only and uses region setpoints, not occupancy. Preserve blind-corner
   probing, the refractory ladder, and the below-floor lift. A starved large region does not
   justify a probe. Count available samples before calling a slow descent defective.

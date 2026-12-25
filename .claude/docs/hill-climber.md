@@ -1051,7 +1051,26 @@ No density steering, probe, audit, park or anchor runs on these caches.
   LRU against the probe machine's 23. It is +0.80 on the 217 cells that span at least 128 sample
   periods (one down). Screens: the 83-trap battery +5.31 (71 up, one down), thirteen real
   density-tier cells +1.52 (none down), the thin-signal floors +1.62, and the Qwen prefix-cache
-  traces with fresh keys +1.30.
+  traces with fresh keys +1.30. A second harness, a read-through loop over the library rather than
+  the simulator, read +0.70 on 120 cells of 33 ARC and CloudPhysics traces at 8K to 1M entries (64
+  up, 12 down). The gain was +1.02 on the 64 cells that span at least 128 maxima, none of them
+  down by more than 0.5pp, so every such loss was in a shorter run.
+- **Public prefix-cache traces.** PrefixSim's freeinference and chutes traces are long, 656M and
+  604M block requests in one pass. Replayed deepest block first, the hit rates were:
+
+  | cell | LRU | probe machine | miniatures |
+  |---|---|---|---|
+  | freeinference@16384 | 50.4 | 55.7–55.9 | 57.5 |
+  | freeinference@32768 | 80.5 | 78.0 | 80.3 |
+  | freeinference@65536 | 91.4 | 90.8 | 91.2 |
+  | chutes@16384 | 61.9 | 57.1 | 61.5 |
+  | chutes@65536 | 72.6 | 72.1 | 72.8 |
+
+  On freeinference@16384 the miniatures also beat every static window (51.6 at 80% to 55.4 at 1%).
+  PrefixSim's score is a different quantity, the blocks resident when a request arrives, and it
+  reverses that cell (LRU 61.1, static 80% 61.1, miniatures 60.2). A flat replay does not reserve
+  a request's resident blocks, so its new blocks evict its own prefix before the replay reaches
+  them. The climber sees only the hits, so do not judge it by the arrival score.
 - **Known losses.**
   - *A peak between grid points.* The window lands on a copy's size, so a narrow peak gets the
     nearer copy's value: `needle_wide` 25.95 and `needle` 26.79 against the probe machine's 28.56
@@ -1904,6 +1923,25 @@ floor and prefix-cache screens.
   than 1pp below LRU against 11. The cost of a move is the one quantity the copies cannot see. It
   runs about one miss per slot on `cp_w097` and less on OLTP, so no fixed charge fits both; a form
   that could pass would measure it from the cache.
+- **Confirming a lead before following it.** Two forms, on 75 cells of 30 CloudPhysics and MSR
+  traces against the plain leader. A challenger whose lead must exceed z times the square root of
+  the discounted requests on which the two copies disagree reads −0.02, +0.00 and −0.07 at z = 1, 2
+  and 4. One that must lead for 4 or 16 consecutive samples reads −0.04 and −0.23. Unlike the fixed
+  charge, the first scales with the trace's noise, and it still nets nothing: a real early lead is
+  not noise, it is a lead that later reverses.
+- **A smaller step cap.** At 10% of the maximum per sample instead of 30%, a short early lead
+  displaces less. It reads +0.08 on 58 cells of 23 traces (20% +0.00, 5% +0.03) and +0.07 on the
+  120-cell replay of §4 (11 up, 4 down). Nearly all of it is in runs under 48 maxima (+0.23, against
+  −0.02 past 128). It recovers `w097@524288` 66.7 to 68.6 and `w050@1048576` 76.8 to 78.6, and
+  costs `P5@1048576` 81.5 to 77.9 and `w104@524288` 39.5 to 36.6. Both directions repeat within
+  0.15pp over three unseeded runs. `w104@524288` is also a cell that the charge loses, and a slow
+  ramp to a large window would explain both, though the window was not traced. The cap stays at 30%.
+- **Interpolating between copies.** Moving to the vertex of a parabola through the leader's misses
+  and its two neighbors' reads −0.03 on the same 58 cells (six down, none up). The trap battery,
+  whose narrow peaks it was meant for, was not run.
+- **A longer horizon.** On freeinference@16384 a horizon of 1024 samples instead of 64 reads 55.9
+  against 57.5. The longer memory settles on the 1% copy, while the 64-sample leader keeps changing
+  and beats every static window.
 - **Nine copies at 10% steps.** They fix the narrow peaks (`needle_wide` +8.8, `needle` +5.3),
   mis-rank near neighbors elsewhere (`moat_h7800` −1.1, `ghostclaim` −0.75, `mainsat` −0.7,
   `metronome` −0.7, all above their bars), and read +0.05 over five on the corpus (29 up, 16 down)
