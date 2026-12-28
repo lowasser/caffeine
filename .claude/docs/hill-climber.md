@@ -1071,6 +1071,47 @@ No density steering, probe, audit, park or anchor runs on these caches.
   reverses that cell (LRU 61.1, static 80% 61.1, miniatures 60.2). A flat replay does not reserve
   a request's resident blocks, so its new blocks evict its own prefix before the replay reaches
   them. The climber sees only the hits, so do not judge it by the arrival score.
+- **Open question on zero-weight async entries.** Should a lookup that joins a pending load
+  influence window size? Even with `maximumSize`, a pending load occupies no capacity.
+  `onAccess` excludes zero-weight hits from the host sample but calls `recordUsage` first.
+  The sketch sees real demand. For a sampled key, each miniature charged a slot on the
+  initial miss and may have evicted the key by the time another caller joins the same future.
+  A copy can therefore count a miss where every window would have served the same future.
+
+  To reproduce, fill a presized 8,192-entry async cache with consecutive integers on a direct
+  executor. Cycle over the hot keys for three full samples. Start loads for the next 512 new
+  keys. Call `get` again on each in order without waiting for the futures, then cycle over the
+  hot keys for 7,680 more reads. Drain every eight reads. The table counts switches from 1%
+  to 20% (82 to 1,638 entries) before any load completed, over 24 key ranges starting at
+  multiples of 100,000 from zero.
+
+  | Hot keys | Replay and score joins | Replay without scoring joins | Skip join replay |
+  |---|---:|---:|---:|
+  | First 16 | 20/24 | 0/24 | 0/24 |
+  | All 8,192 | 0/24 | 0/24 | 0/24 |
+  | First key, omit the three warmup samples | 20/24 | 2/24 | 0/24 |
+
+  Keep the host sketch increments in all three runs. To isolate scoring, save the miniature
+  climber's `sampleMisses` before the joins and restore the counts after draining them. This
+  preserves admission, recency and the draw sequence. To skip replay, set
+  `WindowClimber.sampleThreshold` to zero only for the joins and their drains.
+
+  With 16 hot keys the joins accounted for the entire lead. At offset zero the 1% copy missed
+  all nine sampled joins and the 20% copy missed none. Removing those charges tied the scores.
+  Completing the loads in order left an average of 484.4 new entries resident with normal replay
+  versus 339.2 with replay skipped. In the two single-key runs that still switched without
+  scoring joins, the 20% copy won by one subsequent miss.
+
+  When the live window matches a copy, compare its predicted misses with actual load starts.
+  How much of the winning margin comes from disagreements on joins? The experiment knows
+  which reads joined. The read buffer stores a node whose weight can change before the drain.
+  Vary completion order and failures, then measure subsequent reuse of old and new entries.
+  Retention alone does not establish a hit-rate gain. Decide separately when a pending entry
+  should occupy a slot and whether a join should affect the score. Preserve quiet completion (§2).
+
+  If pricing misses, distinguish caller wait time from backend work. Several callers can wait
+  on one load, and several loads can share one RPC. To measure rounds saved, replay the
+  application's batch boundaries. A per-key cost alone cannot tell which hit avoided the RPC.
 - **Known losses.**
   - *A peak between grid points.* The window lands on a copy's size, so a narrow peak gets the
     nearer copy's value: `needle_wide` 25.95 and `needle` 26.79 against the probe machine's 28.56
