@@ -16,8 +16,8 @@
 package com.github.benmanes.caffeine.cache;
 
 import static com.github.benmanes.caffeine.cache.ClimberInvariants.assertInvariants;
+import static com.github.benmanes.caffeine.cache.Miniature.INVERSE_MIX;
 import static com.github.benmanes.caffeine.cache.WindowClimber.AuditClock.AUDIT_WAIT_INITIAL;
-import static com.github.benmanes.caffeine.cache.WindowClimber.MiniatureClimber.SAMPLE_MIX;
 import static com.google.common.truth.Truth.assertWithMessage;
 
 import org.jspecify.annotations.Nullable;
@@ -41,8 +41,6 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
  * it and so have no state-local mirror there.
  */
 final class WindowClimberFuzzer {
-  /** Maps a value below a tier's sampling threshold to a hash that the tier samples. */
-  private static final int INVERSE_MIX = inverse(SAMPLE_MIX);
 
   // These tests require the environment variable JAZZER_FUZZ=1 to try new input arguments
 
@@ -224,14 +222,5 @@ final class WindowClimberFuzzer {
       climber.sample.probationHits += probationHits;
       climber.sample.misses += misses;
     }
-  }
-
-  /** Returns the multiplicative inverse of an odd integer modulo 2^32, by Newton's iteration. */
-  static int inverse(int odd) {
-    @Var int inverse = odd;
-    for (int i = 0; i < 5; i++) {
-      inverse *= 2 - (odd * inverse);
-    }
-    return inverse;
   }
 }

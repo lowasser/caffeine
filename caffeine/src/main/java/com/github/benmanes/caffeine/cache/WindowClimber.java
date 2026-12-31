@@ -19,6 +19,8 @@ import static com.github.benmanes.caffeine.cache.BoundedLocalCache.PERCENT_MAIN;
 import static com.github.benmanes.caffeine.cache.BoundedLocalCache.PERCENT_MAIN_PROTECTED;
 import static com.github.benmanes.caffeine.cache.WindowClimber.Rates.VETO_MARGIN_MIN;
 
+import java.util.Arrays;
+
 import org.jspecify.annotations.Nullable;
 
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -49,11 +51,10 @@ final class WindowClimber {
    *
    * An unweighted cache of that size instead measures the alternatives directly. It replays the
    * requests for a hash sample of the keys into miniature copies of itself at several window sizes
-   * [2] and moves the window to the size whose copy misses least, counting the misses that the move
-   * itself would cost, so it neither infers the hit rate of a split from densities nor explores one
-   * on the live cache. The copies share the cache's frequency sketch, since sampling by key keeps
-   * all of a key's requests and so its count, and are small enough that their cost falls with the
-   * cache's size.
+   * [2] and moves the window to the size whose copy misses least, so it neither infers the hit rate
+   * of a split from densities nor explores one on the live cache. The copies share the cache's
+   * frequency sketch, since sampling by key keeps all of a key's requests and so its count, and are
+   * small enough that their cost falls with the cache's size.
    *
    * [1] The Adaptive Window, From the Ground Up
    * https://ben-manes.github.io/caffeine/wiki/adaptive-window.html
@@ -93,6 +94,7 @@ final class WindowClimber {
   /** Discards the current sample and the previous hit rate. */
   public void resetSample() {
     sample.reset();
+    tier.discardSample();
   }
 
   /** Records a cache miss. */
@@ -107,8 +109,9 @@ final class WindowClimber {
 
   /** Records a request for the key with this frequency sketch hash. */
   public void recordAccess(int hash, FrequencySketch sketch) {
-    if (MiniatureClimber.isSampled(hash, sampleThreshold)) {
-      tier.replay(hash, sketch);
+    int mixed = hash * MiniatureClimber.SAMPLE_MIX;
+    if (Integer.compareUnsigned(mixed, sampleThreshold) < 0) {
+      tier.replay(hash, mixed, sketch);
     }
   }
 
@@ -138,6 +141,7 @@ final class WindowClimber {
   public void discardSample(long maximum, int sketchSampleSize) {
     if (sample.requestCount() >= tier.samplePeriod(maximum, sketchSampleSize)) {
       sample.discard();
+      tier.discardSample();
     }
   }
 
@@ -160,8 +164,11 @@ final class WindowClimber {
       return 0;
     }
 
-    /** Replays a sampled request for the key with this frequency sketch hash. */
-    void replay(int hash, FrequencySketch sketch) {}
+    /** Replays a sampled request for the key with this frequency sketch hash and mixed hash. */
+    void replay(int hash, int mixed, FrequencySketch sketch) {}
+
+    /** Discards per-sample state accumulated while the cache was too empty to adapt from. */
+    void discardSample() {}
   }
 
   /**
@@ -671,7 +678,7 @@ final class WindowClimber {
     /** The window sizes simulated, as percentages of the maximum; the first is the initial one. */
     static final int[] PERCENT_WINDOWS = { 1, 20, 40, 60, 80 };
     /** The capacity of a miniature in the largest caches. */
-    static final int MAXIMUM_MINIATURE = 512;
+    static final int MAXIMUM_MINIATURE = Miniature.MAXIMUM_CAPACITY;
     /** The fewest keys for each sampled key, bounding the share of the requests replayed. */
     static final int MINIMUM_SAMPLING_INTERVAL = 64;
     /** The fraction of the discounted misses retained at each sample, a horizon of 64 samples. */
@@ -723,7 +730,7 @@ final class WindowClimber {
     }
 
     @Override
-    void replay(int hash, FrequencySketch sketch) {
+    void replay(int hash, int mixed, FrequencySketch sketch) {
       @Var var copies = miniatures;
       if (copies == null) {
         copies = newMiniatures();
@@ -731,10 +738,15 @@ final class WindowClimber {
       }
       int draw = FrequencySketch.rehash(hash + replays++);
       for (int i = 0; i < copies.length; i++) {
-        if (!copies[i].record(hash, sketch, draw)) {
+        if (!copies[i].record(mixed, sketch, draw)) {
           sampleMisses[i]++;
         }
       }
+    }
+
+    @Override
+    void discardSample() {
+      Arrays.fill(sampleMisses, 0L);
     }
 
     @Override

@@ -30,7 +30,6 @@ import static com.github.benmanes.caffeine.cache.WindowClimber.Ladder.PROBE_COMM
 import static com.github.benmanes.caffeine.cache.WindowClimber.Ladder.PROBE_CRASH_ESCALATION;
 import static com.github.benmanes.caffeine.cache.WindowClimber.MiniatureClimber.MISS_DECAY;
 import static com.github.benmanes.caffeine.cache.WindowClimber.MiniatureClimber.PERCENT_WINDOWS;
-import static com.github.benmanes.caffeine.cache.WindowClimber.MiniatureClimber.SAMPLE_MIX;
 import static com.github.benmanes.caffeine.cache.WindowClimber.RESTART_THRESHOLD;
 import static com.github.benmanes.caffeine.cache.WindowClimber.Rates.DEVIATION_SEED;
 import static com.github.benmanes.caffeine.cache.WindowClimber.Reading.DENSITY_EPSILON;
@@ -3519,7 +3518,7 @@ final class WindowClimberTest {
       assertThat((double) sampled / trials).isWithin(0.1 * expected).of(expected);
     }
     assertThat(new MiniatureClimber(MAXIMUM).capacity).isEqualTo(128);
-    assertThat(new MiniatureClimber(1L << 20).capacity).isEqualTo(512);
+    assertThat(new MiniatureClimber(1L << 20).capacity).isEqualTo(252);
   }
 
   @Test
@@ -3648,6 +3647,45 @@ final class WindowClimberTest {
     assertThat(climber.sample.hits).isEqualTo(500_000);
   }
 
+  @Test
+  void miniatures_discardSample_clearsSampleMisses() {
+    var climber = new WindowClimber();
+    climber.resized(MAXIMUM, /* weighted= */ false);
+    var tier = (MiniatureClimber) climber.tier;
+    Arrays.fill(tier.sampleMisses, 7L);
+    climber.sample.hits = MAXIMUM;
+
+    climber.discardSample(MAXIMUM, /* sketchSampleSize= */ (int) MAXIMUM);
+
+    assertThat(tier.sampleMisses).asList().containsExactly(0L, 0L, 0L, 0L, 0L);
+  }
+
+  @Test
+  void miniatures_discardSample_keepsPartialSampleMisses() {
+    var climber = new WindowClimber();
+    climber.resized(MAXIMUM, /* weighted= */ false);
+    var tier = (MiniatureClimber) climber.tier;
+    Arrays.fill(tier.sampleMisses, 7L);
+    climber.sample.hits = MAXIMUM - 1;
+
+    climber.discardSample(MAXIMUM, /* sketchSampleSize= */ (int) MAXIMUM);
+
+    assertThat(tier.sampleMisses).asList().containsExactly(7L, 7L, 7L, 7L, 7L);
+  }
+
+  @Test
+  void miniatures_resetSample_clearsSampleMisses() {
+    var climber = new WindowClimber();
+    climber.resized(MAXIMUM, /* weighted= */ false);
+    var tier = (MiniatureClimber) climber.tier;
+    Arrays.fill(tier.sampleMisses, 7L);
+    climber.sample.hits = MAXIMUM - 1;
+
+    climber.resetSample();
+
+    assertThat(tier.sampleMisses).asList().containsExactly(0L, 0L, 0L, 0L, 0L);
+  }
+
   /* --------------- The review's wall-sit scenario --------------- */
 
   @Test
@@ -3756,11 +3794,7 @@ final class WindowClimberTest {
 
   /** Returns a hash that maps to this value under the sampling mix, so is sampled below it. */
   private static int sampledHash(int value) {
-    @Var int inverse = SAMPLE_MIX;
-    for (int i = 0; i < 5; i++) {
-      inverse *= 2 - (SAMPLE_MIX * inverse);
-    }
-    return value * inverse;
+    return value * Miniature.INVERSE_MIX;
   }
 
   /** Completes a miniature tier's sample with the window at the given size. */

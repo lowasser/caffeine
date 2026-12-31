@@ -248,7 +248,7 @@ final class ClimberInvariants {
    * maximums, and that its table finds exactly the listed slots.
    */
   static void assertMiniature(Miniature miniature) {
-    int slots = miniature.hashes.length;
+    int slots = miniature.entries.length;
     var listed = new BitSet(slots);
     int[] sizes = new int[3];
     for (int region = 0; region < sizes.length; region++) {
@@ -259,6 +259,8 @@ final class ClimberInvariants {
         assertWithMessage("a slot is in one region once").that(listed.get(slot)).isFalse();
         assertWithMessage("a slot records its region")
             .that(miniature.region(slot)).isEqualTo(region);
+        assertWithMessage("a slot's unused upper bits remain clear")
+            .that(miniature.entries[slot] >>> (Miniature.REGION_SHIFT + 2)).isEqualTo(0);
         assertWithMessage("the links agree in both directions")
             .that(miniature.prev(slot)).isEqualTo(previous);
         listed.set(slot);
@@ -286,16 +288,16 @@ final class ClimberInvariants {
     int mask = miniature.table.length - 1;
     @Var int indexed = 0;
     for (int bucket = 0; bucket < miniature.table.length; bucket++) {
-      int entry = miniature.table[bucket];
+      int entry = miniature.table[bucket] & Miniature.LINK_MASK;
       if (entry == 0) {
         continue;
       }
       int slot = entry - 1;
       indexed++;
       assertWithMessage("the table indexes only listed slots").that(listed.get(slot)).isTrue();
-      for (int i = miniature.hashes[slot] & mask; i != bucket; i = (i + 1) & mask) {
+      for (int i = miniature.mixed(slot) & mask; i != bucket; i = (i + 1) & mask) {
         assertWithMessage("a lookup reaches its slot before an empty bucket")
-            .that((int) miniature.table[i]).isNotEqualTo(0);
+            .that(miniature.table[i] & Miniature.LINK_MASK).isNotEqualTo(0);
       }
     }
     assertWithMessage("the table indexes every listed slot")

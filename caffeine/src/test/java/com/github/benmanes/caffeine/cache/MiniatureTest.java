@@ -17,6 +17,7 @@ package com.github.benmanes.caffeine.cache;
 
 import static com.github.benmanes.caffeine.cache.BoundedLocalCache.ADMIT_HASHDOS_THRESHOLD;
 import static com.github.benmanes.caffeine.cache.ClimberInvariants.assertMiniature;
+import static com.github.benmanes.caffeine.cache.WindowClimber.MiniatureClimber.SAMPLE_MIX;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
@@ -56,12 +57,13 @@ final class MiniatureTest {
       @Var int hits = 0;
       int requests = 100 * Math.max(maximum, FrequencySketch.MIN_SKETCH_SIZE);
       for (int i = 0; i < requests; i++) {
-        int hash = workload.next();
+        int mixed = workload.next();
+        int hash = mixed * Miniature.INVERSE_MIX;
         int draw = workload.random.nextInt();
         sketch.incrementByHash(hash);
         boolean hit = model.record(hash, sketch, draw);
         assertWithMessage("request %s, clustered=%s", i, clustered)
-            .that(miniature.record(hash, sketch, draw)).isEqualTo(hit);
+            .that(miniature.record(mixed, sketch, draw)).isEqualTo(hit);
         hits += hit ? 1 : 0;
       }
       assertMiniature(miniature);
@@ -83,15 +85,24 @@ final class MiniatureTest {
     var sketch = new FrequencySketch();
     sketch.ensureCapacity(10);
     for (int i = 0; i < 10; i++) {
-      assertThat(miniature.record(FrequencySketch.spread(i), sketch, /* draw= */ 1)).isFalse();
+      int mixed = FrequencySketch.spread(i) & Miniature.MIX_MASK;
+      assertThat(miniature.record(mixed, sketch, /* draw= */ 1)).isFalse();
       assertThat(miniature.size).isEqualTo(i + 1);
       assertThat(miniature.free).isEqualTo(i + 1);
     }
     for (int i = 10; i < 100; i++) {
-      assertThat(miniature.record(FrequencySketch.spread(i), sketch, /* draw= */ 1)).isFalse();
+      int mixed = FrequencySketch.spread(i) & Miniature.MIX_MASK;
+      assertThat(miniature.record(mixed, sketch, /* draw= */ 1)).isFalse();
       assertThat(miniature.size).isEqualTo(10);
       assertMiniature(miniature);
     }
+  }
+
+  @Test
+  void inverseMix_isMultiplicativeInverse() {
+    long product = Integer.toUnsignedLong(SAMPLE_MIX)
+        * Integer.toUnsignedLong(Miniature.INVERSE_MIX);
+    assertThat((int) product).isEqualTo(1);
   }
 
   /** Returns the region's hashes from least to most recently used. */
@@ -99,7 +110,7 @@ final class MiniatureTest {
     var hashes = new ArrayList<Integer>();
     int sentinel = miniature.sentinel(region);
     for (int slot = miniature.next(sentinel); slot != sentinel; slot = miniature.next(slot)) {
-      hashes.add(miniature.hashes[slot]);
+      hashes.add(miniature.hash(slot));
     }
     return hashes;
   }
@@ -111,9 +122,11 @@ final class MiniatureTest {
         arguments(10, 8, 1),
         arguments(64, 1, 50),
         arguments(64, 51, 0),
+        arguments(85, 17, 50),
         arguments(128, 26, 76),
-        arguments(512, 6, 404),
-        arguments(512, 410, 0));
+        arguments(170, 34, 100),
+        arguments(252, 3, 199),
+        arguments(252, 202, 0));
   }
 
   /**
@@ -146,7 +159,8 @@ final class MiniatureTest {
       } else {
         key = fresh--;
       }
-      return clustered ? ((key << 8) | (key & 3)) : FrequencySketch.spread(key);
+      int raw = clustered ? ((key << 8) | (key & 3)) : FrequencySketch.spread(key);
+      return raw & Miniature.MIX_MASK;
     }
   }
 

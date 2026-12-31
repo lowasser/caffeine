@@ -3924,8 +3924,8 @@ window = max(window + step, 0.02·C)</pre>
 <p>The controller keeps only fixed-size, per-cache state: no per-entry metadata, ghost
   structures, or auxiliary history. Access accounting is constant-time and decisions run
   on the existing maintenance path, so its time and space overhead are negligible relative
-  to ordinary cache policy work and entry storage. The miniatures of §9.5 add about 31 KB per
-  cache and replay a sampled share of the requests, a cost not yet measured.</p>
+  to ordinary cache policy work and entry storage. The miniatures of §9.5 add up to about 10.5 KiB
+  per cache and replay a sampled share of the requests, a cost not yet measured.</p>
 <p>Five settings carry most of the controller's design load:</p>
 <div class="tablewrap">
   <table>
@@ -4047,11 +4047,14 @@ window = max(window + step, 0.02·C)</pre>
   a shift in the workload, and the move uses the ordinary resize under §5.3's step cap.</p>
 <details class="fold">
   <summary>What a miniature holds</summary>
-  <p>Each copy has min(512, C/64) slots, and the slice samples keys at the rate that fills it,
-    so a cache of a million entries replays about one key in two thousand. A slot holds the
-    key's hash and its list links, about 12 bytes. The copies share the cache's frequency filter
-    and read it at each admission contest as the cache does, and they are created once the cache
-    is half full, so the five take about 31 KB whatever the capacity. Misses are totalled over a
+  <p>Each copy has min(252, C/64) slots, and the slice samples keys at the rate that fills it,
+    so a cache of a million entries replays about one key in four thousand. A slot stores the
+    sampled 26-bit mixed hash and region tag in an int alongside 8-bit list links and a byte hash
+    table (reconstructing the full 32-bit hash at admission contests), about 8.5 bytes at the cap.
+    The copies share the cache's frequency filter and read it at each admission contest as the cache
+    does, and they are created on the first sampled request once the filter initializes (at half
+    fill, or on construction when an initial capacity is given), so the five take about 10.5 KiB at
+    the cap whatever the capacity. Misses are totalled over a
     sample of C requests and the totals are discounted by 1/64 each sample; a tie keeps the
     current choice.</p>
 </details>
@@ -4081,7 +4084,7 @@ window = max(window + step, 0.02·C)</pre>
   <text x="726" y="232" text-anchor="end" fill="#5b6572">417 cells, sorted →</text>
 </svg>
 <figcaption>Fig. 20c — The miniatures against the density climber on the unweighted corpus, one
-  run per cell, sorted by the change.</figcaption>
+  run per cell, sorted by the change (measured at 512 slots).</figcaption>
 </figure>
 <p>Across 417 cells of 77 unweighted traces the miniatures average 0.55 points above the density
   climber, and they fall more than a point below LRU on 11 cells where the density climber does
