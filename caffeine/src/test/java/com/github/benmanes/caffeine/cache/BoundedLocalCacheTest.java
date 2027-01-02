@@ -4689,6 +4689,105 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
+  @SuppressWarnings("Varifier")
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
+  void adapt_largeUnweightedCache_borrowsProbationUpTo99Percent(BoundedLocalCache<Int, Int> cache) {
+    cache.setMaximumSize(2 * DENSITY_THRESHOLD);
+    for (int i = 0; i < cache.maximum(); i++) {
+      assertThat(cache.put(Int.valueOf(i), Int.valueOf(i))).isNull();
+    }
+    cache.cleanUp();
+
+    long target = (long) (0.99d * cache.maximum());
+    cache.climber().carryOver(target - cache.windowMaximum());
+    for (int i = 0; (i < 32) && (cache.climber().adjustment() > 0); i++) {
+      cache.increaseWindow();
+    }
+
+    assertThat(cache.windowMaximum()).isEqualTo(target);
+    assertThat(cache.mainProtectedMaximum()).isEqualTo(0L);
+    assertThat(cache.climber().adjustment()).isEqualTo(0L);
+  }
+
+  @ParameterizedTest
+  @SuppressWarnings("Varifier")
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
+  void adapt_largeUnweightedCache_decreaseRefillsProbationBeforeProtected(
+      BoundedLocalCache<Int, Int> cache) {
+    cache.setMaximumSize(2 * DENSITY_THRESHOLD);
+    for (int i = 0; i < cache.maximum(); i++) {
+      assertThat(cache.put(Int.valueOf(i), Int.valueOf(i))).isNull();
+    }
+    cache.cleanUp();
+
+    long baseProbation = cache.baseProbationMaximum();
+    long highWindow = (long) (0.99d * cache.maximum());
+    cache.climber().carryOver(highWindow - cache.windowMaximum());
+    for (int i = 0; (i < 32) && (cache.climber().adjustment() > 0); i++) {
+      cache.increaseWindow();
+    }
+    assertThat(cache.windowMaximum()).isEqualTo(highWindow);
+    assertThat(cache.mainProtectedMaximum()).isEqualTo(0L);
+
+    // Shrinking into 90% leaves main smaller than baseProbation, so protected stays at 0
+    long midWindow = (long) (0.90d * cache.maximum());
+    cache.climber().carryOver(midWindow - cache.windowMaximum());
+    for (int i = 0; (i < 32) && (cache.climber().adjustment() < 0); i++) {
+      cache.decreaseWindow();
+    }
+    assertThat(cache.windowMaximum()).isEqualTo(midWindow);
+    assertThat(cache.mainProtectedMaximum()).isEqualTo(0L);
+
+    // Shrinking down to 50% restores full baseProbation first and gives the remainder to protected
+    long lowWindow = cache.maximum() / 2;
+    cache.climber().carryOver(lowWindow - cache.windowMaximum());
+    for (int i = 0; (i < 32) && (cache.climber().adjustment() < 0); i++) {
+      cache.decreaseWindow();
+    }
+    assertThat(cache.windowMaximum()).isEqualTo(lowWindow);
+    assertThat(cache.mainProtectedMaximum()).isEqualTo(cache.maximum() - lowWindow - baseProbation);
+  }
+
+  @ParameterizedTest
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.TEN, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
+  void adapt_largeWeightedCache_doesNotBorrowProbation(BoundedLocalCache<Int, Int> cache) {
+    // 10_000 gives exact multiples of weight 10 (window=100, protected=7920, probation=1980)
+    cache.setMaximumSize(10_000);
+    for (int i = 0; i < (cache.maximum() / 10); i++) {
+      assertThat(cache.put(Int.valueOf(i), Int.valueOf(i))).isNull();
+    }
+    cache.cleanUp();
+
+    long initialWindow = cache.windowMaximum();
+    long initialProtected = cache.mainProtectedMaximum();
+    cache.climber().carryOver(cache.maximum());
+    for (int i = 0; (i < 32) && (cache.mainProtectedMaximum() > 0); i++) {
+      cache.increaseWindow();
+    }
+
+    assertThat(cache.mainProtectedMaximum()).isEqualTo(0L);
+    assertThat(cache.windowMaximum()).isEqualTo(initialWindow + initialProtected);
+    cache.climber().carryOver(100);
+    cache.increaseWindow();
+    assertThat(cache.windowMaximum()).isEqualTo(initialWindow + initialProtected);
+  }
+
+  @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY, maximumSize = Maximum.FULL,
       weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,

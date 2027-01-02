@@ -3540,13 +3540,14 @@ final class WindowClimberTest {
     long[] windows = new long[copies.length];
     for (int i = 0; i < copies.length; i++) {
       assertThat(copies[i].maximum).isEqualTo(128);
+      int expectedProbation = (i == (copies.length - 1)) ? 1 : 26;
       assertThat(copies[i].maximum - copies[i].windowMaximum - copies[i].protectedMaximum)
-          .isEqualTo(26);
+          .isEqualTo(expectedProbation);
       windows[i] = copies[i].windowMaximum;
     }
-    assertThat(windows).asList().containsExactly(2L, 26L, 51L, 77L, 102L).inOrder();
+    assertThat(windows).asList().containsExactly(2L, 32L, 64L, 96L, 127L).inOrder();
     assertThat(tier.windows).asList()
-        .containsExactly(82L, 1638L, 3276L, 4915L, 6553L).inOrder();
+        .containsExactly(82L, 2048L, 4096L, 6144L, 8110L).inOrder();
     // a first request misses in every copy
     assertThat(tier.sampleMisses).asList().containsExactly(1L, 1L, 1L, 1L, 1L);
   }
@@ -3686,6 +3687,179 @@ final class WindowClimberTest {
     assertThat(tier.sampleMisses).asList().containsExactly(0L, 0L, 0L, 0L, 0L);
   }
 
+  @Test
+  void miniatures_bandFineTuning_steersWithinInteriorBand() {
+    var climber = makeMiniatureAtArm(/* arm= */ 2);
+    var tier = (MiniatureClimber) climber.tier;
+    long armWindow = tier.windows[2];
+
+    for (int i = 0; i < (MiniatureClimber.FINE_TUNE_SAMPLES - 1); i++) {
+      miniatureBandSample(climber, armWindow, /* windowHits= */ 5000, /* mainHits= */ 1000,
+          /* misses= */ 2192);
+      assertThat(climber.adjustment()).isEqualTo(0L);
+    }
+    miniatureBandSample(climber, armWindow, /* windowHits= */ 5000, /* mainHits= */ 1000,
+        /* misses= */ 2192);
+
+    assertThat(climber.adjustment()).isGreaterThan(0L);
+    assertThat(armWindow + climber.adjustment()).isAtMost(tier.bandHi(2));
+    assertThat(tier.armBaseRate).isWithin(1e-6).of(6000.0 / MAXIMUM);
+  }
+
+  @Test
+  void miniatures_bandFineTuning_clampsToUpperVoronoiMidpoint() {
+    var climber = makeMiniatureAtArm(/* arm= */ 2);
+    var tier = (MiniatureClimber) climber.tier;
+    long expectedHi = (tier.windows[2] + tier.windows[3]) >>> 1;
+    assertThat(tier.bandHi(2)).isEqualTo(expectedHi);
+
+    @Var long window = tier.windows[2];
+    for (int round = 0; round < 8; round++) {
+      for (int i = 0; i < MiniatureClimber.FINE_TUNE_SAMPLES; i++) {
+        miniatureBandSample(climber, window, /* windowHits= */ 7000, /* mainHits= */ 500,
+            /* misses= */ 692);
+      }
+      window += climber.adjustment();
+    }
+    assertThat(window).isEqualTo(expectedHi);
+  }
+
+  @Test
+  void miniatures_bandFineTuning_clampsToLowerVoronoiMidpoint() {
+    var climber = makeMiniatureAtArm(/* arm= */ 2);
+    var tier = (MiniatureClimber) climber.tier;
+    long expectedLo = (tier.windows[1] + tier.windows[2]) >>> 1;
+    assertThat(tier.bandLo(2)).isEqualTo(expectedLo);
+
+    @Var long window = tier.windows[2];
+    for (int round = 0; round < 12; round++) {
+      for (int i = 0; i < MiniatureClimber.FINE_TUNE_SAMPLES; i++) {
+        miniatureBandSample(climber, window, /* windowHits= */ 500, /* mainHits= */ 7000,
+            /* misses= */ 692);
+      }
+      window += climber.adjustment();
+    }
+    assertThat(window).isEqualTo(expectedLo);
+  }
+
+  @Test
+  void miniatures_bandFineTuning_pinsFloorArm() {
+    var climber = makeMiniatureAtArm(/* arm= */ 0);
+    var tier = (MiniatureClimber) climber.tier;
+    for (int i = 0; i < (2 * MiniatureClimber.FINE_TUNE_SAMPLES); i++) {
+      miniatureBandSample(climber, tier.windows[0],
+          /* windowHits= */ 7000, /* mainHits= */ 500, /* misses= */ 692);
+      assertThat(climber.adjustment()).isEqualTo(0L);
+    }
+  }
+
+  @Test
+  void miniatures_bandFineTuning_pinsTopArm() {
+    var climber = makeMiniatureAtArm(/* arm= */ 4);
+    var tier = (MiniatureClimber) climber.tier;
+    for (int i = 0; i < (2 * MiniatureClimber.FINE_TUNE_SAMPLES); i++) {
+      miniatureBandSample(climber, tier.windows[4],
+          /* windowHits= */ 500, /* mainHits= */ 7000, /* misses= */ 692);
+      assertThat(climber.adjustment()).isEqualTo(0L);
+    }
+  }
+
+  @Test
+  void miniatures_bandFineTuning_guardSnapsBackAndLocksOnCliffDrop() {
+    var climber = makeMiniatureAtArm(/* arm= */ 2);
+    var tier = (MiniatureClimber) climber.tier;
+    long armWindow = tier.windows[2];
+
+    @Var long window = armWindow;
+    for (int i = 0; i < MiniatureClimber.FINE_TUNE_SAMPLES; i++) {
+      miniatureBandSample(climber, window, /* windowHits= */ 5000, /* mainHits= */ 1000,
+          /* misses= */ 2192);
+    }
+    window += climber.adjustment();
+    assertThat(Math.abs(window - armWindow))
+        .isGreaterThan(WindowClimber.Reading.stableBand(MAXIMUM));
+
+    // A >3pp drop away from the arm snaps straight back to windows[leader] and locks fine-tuning
+    for (int i = 0; i < MiniatureClimber.FINE_TUNE_SAMPLES; i++) {
+      miniatureBandSample(climber, window, /* windowHits= */ 4000, /* mainHits= */ 1000,
+          /* misses= */ 3192);
+    }
+    assertThat(tier.guardLocked).isTrue();
+    assertThat(climber.adjustment()).isEqualTo(armWindow - window);
+  }
+
+  @Test
+  void miniatures_bandFineTuning_guardSnapsBackOnSustainedDrop() {
+    var climber = makeMiniatureAtArm(/* arm= */ 2);
+    var tier = (MiniatureClimber) climber.tier;
+    long armWindow = tier.windows[2];
+
+    @Var long window = armWindow;
+    for (int i = 0; i < MiniatureClimber.FINE_TUNE_SAMPLES; i++) {
+      miniatureBandSample(climber, window, /* windowHits= */ 5000, /* mainHits= */ 1000,
+          /* misses= */ 2192);
+    }
+    window += climber.adjustment();
+
+    // First 1.5pp drop increments shortfall streak without locking
+    for (int i = 0; i < MiniatureClimber.FINE_TUNE_SAMPLES; i++) {
+      miniatureBandSample(climber, window, /* windowHits= */ 4870, /* mainHits= */ 1000,
+          /* misses= */ 2322);
+    }
+    assertThat(tier.guardLocked).isFalse();
+    assertThat(tier.guardShortfall).isEqualTo(1);
+    window += climber.adjustment();
+
+    // Second consecutive >1pp drop locks and snaps back to the winning arm
+    for (int i = 0; i < MiniatureClimber.FINE_TUNE_SAMPLES; i++) {
+      miniatureBandSample(climber, window, /* windowHits= */ 4870, /* mainHits= */ 1000,
+          /* misses= */ 2322);
+    }
+    assertThat(tier.guardLocked).isTrue();
+    assertThat(climber.adjustment()).isEqualTo(armWindow - window);
+  }
+
+  @Test
+  void miniatures_bandFineTuning_armSwitchResetsGuardAndAccumulators() {
+    var climber = makeMiniatureAtArm(/* arm= */ 2);
+    var tier = (MiniatureClimber) climber.tier;
+    tier.guardLocked = true;
+    tier.armBaseRate = 0.70;
+    tier.bandSamples = 2;
+    tier.bandHits = 1000;
+    tier.bandWindowHits = 500;
+    tier.bandRequests = 2000;
+
+    // Make arm 1 win so the leader switches
+    Arrays.fill(tier.misses, 100.0);
+    tier.misses[1] = 10.0;
+    miniatureBandSample(climber, tier.windows[2], /* windowHits= */ 4000, /* mainHits= */ 4000,
+        /* misses= */ 192);
+
+    assertThat(tier.leader).isEqualTo(1);
+    assertThat(tier.guardLocked).isFalse();
+    assertThat(Double.isNaN(tier.armBaseRate)).isTrue();
+    assertThat(tier.bandSamples).isEqualTo(0);
+    assertThat(tier.bandRequests).isEqualTo(0L);
+  }
+
+  @Test
+  void miniatures_discardSample_clearsFineTuneAccumulators() {
+    var climber = makeMiniatureAtArm(/* arm= */ 2);
+    var tier = (MiniatureClimber) climber.tier;
+    miniatureBandSample(climber, tier.windows[2], /* windowHits= */ 4000, /* mainHits= */ 2000,
+        /* misses= */ 2192);
+    assertThat(tier.bandSamples).isEqualTo(1);
+
+    climber.sample.hits = MAXIMUM;
+    climber.discardSample(MAXIMUM, /* sketchSampleSize= */ (int) MAXIMUM);
+
+    assertThat(tier.bandSamples).isEqualTo(0);
+    assertThat(tier.bandRequests).isEqualTo(0L);
+    assertThat(tier.bandHits).isEqualTo(0L);
+    assertThat(tier.bandWindowHits).isEqualTo(0L);
+  }
+
   /* --------------- The review's wall-sit scenario --------------- */
 
   @Test
@@ -3800,6 +3974,28 @@ final class WindowClimberTest {
   /** Completes a miniature tier's sample with the window at the given size. */
   private static void miniatureSample(WindowClimber climber, long window) {
     climber.sample.hits += MAXIMUM;
+    climber.determineAdjustment(MAXIMUM, window,
+        protectedMax(MAXIMUM, window), /* sketchSampleSize= */ 10 * (int) MAXIMUM);
+  }
+
+  /** Creates a miniature-tier climber settled on the given arm with that arm strictly leading. */
+  private static WindowClimber makeMiniatureAtArm(int arm) {
+    var climber = new WindowClimber();
+    climber.resized(MAXIMUM, /* weighted= */ false);
+    var tier = (MiniatureClimber) climber.tier;
+    Arrays.fill(tier.misses, 100.0);
+    tier.misses[arm] = 10.0;
+    tier.leader = arm;
+    tier.jumpingToLeader = false;
+    return climber;
+  }
+
+  /** Completes one miniature sample with explicit region hits and misses. */
+  private static void miniatureBandSample(WindowClimber climber, long window,
+      long windowHits, long mainHits, long misses) {
+    climber.sample.windowHits += windowHits;
+    climber.sample.hits += windowHits + mainHits;
+    climber.sample.misses += misses;
     climber.determineAdjustment(MAXIMUM, window,
         protectedMax(MAXIMUM, window), /* sketchSampleSize= */ 10 * (int) MAXIMUM);
   }

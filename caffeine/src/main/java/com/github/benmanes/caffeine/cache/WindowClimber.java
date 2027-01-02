@@ -115,6 +115,11 @@ final class WindowClimber {
     }
   }
 
+  /** Returns whether the active tier may borrow probation capacity when growing the window. */
+  public boolean allowsProbationBorrowing() {
+    return tier.allowsProbationBorrowing();
+  }
+
   /** Returns a positive value to grow the admission window and a negative one to shrink it. */
   public long adjustment() {
     return adjustment;
@@ -169,6 +174,11 @@ final class WindowClimber {
 
     /** Discards per-sample state accumulated while the cache was too empty to adapt from. */
     void discardSample() {}
+
+    /** Returns whether this tier may borrow probation capacity to grow the window past 80%. */
+    boolean allowsProbationBorrowing() {
+      return false;
+    }
   }
 
   /**
@@ -666,17 +676,19 @@ final class WindowClimber {
   }
 
   /**
-   * A climber that moves the window to the size whose miniature misses least. Each miniature is a
-   * scaled-down copy of the cache at one window size, with probation as fixed as the cache's, that
-   * replays the requests for a hash sample of the keys, so the miniatures measure the hit rate of
-   * the window sizes that the cache is not using. The misses are discounted so that the choice
-   * follows a change in the workload, and a tie keeps the current choice.
+   * A hybrid climber that uses miniature simulations to choose a coarse window basin and guarded
+   * band-clamped density steering to fine-tune inside interior basins. Each miniature is a
+   * scaled-down copy of the cache at one window size that replays the requests for a hash sample of
+   * the keys, measuring the hit rate of window sizes the cache is not using. The top 99% arm
+   * borrows from probation to support recency-heavy workloads, while interior arms fine-tune within
+   * their Voronoi midpoint band using 4-sample accumulated hit densities guarded by a hit-rate
+   * snapback to the winning miniature arm.
    * <p>
    * The miniatures hold unit-weight entries, so a weighted cache uses the density climber.
    */
   static final class MiniatureClimber extends Climber {
     /** The window sizes simulated, as percentages of the maximum; the first is the initial one. */
-    static final int[] PERCENT_WINDOWS = { 1, 20, 40, 60, 80 };
+    static final int[] PERCENT_WINDOWS = { 1, 25, 50, 75, 99 };
     /** The capacity of a miniature in the largest caches. */
     static final int MAXIMUM_MINIATURE = Miniature.MAXIMUM_CAPACITY;
     /** The fewest keys for each sampled key, bounding the share of the requests replayed. */
@@ -685,6 +697,14 @@ final class WindowClimber {
     static final double MISS_DECAY = 1.0d - (1.0d / 64);
     /** An odd multiplier that decouples sampling from the hash bits that index the tables. */
     static final int SAMPLE_MIX = 0x9e3779b9;
+    /** Miniature samples accumulated into one density fine-tuning decision. */
+    static final int FINE_TUNE_SAMPLES = 4;
+    /** Single-sample hit-rate drop that snaps fine-tuning back to the winning arm immediately. */
+    static final double GUARD_DROP_FAST = 0.03d;
+    /** Sustained hit-rate drop that snaps fine-tuning back to the winning arm. */
+    static final double GUARD_DROP_SLOW = 0.01d;
+    /** Consecutive slow-drop fine-tune samples required to lock back onto the winning arm. */
+    static final int GUARD_SHORTFALL_STREAK = 2;
 
     final long[] sampleMisses;
     final int sampleThreshold;
@@ -695,6 +715,15 @@ final class WindowClimber {
     Miniature @Nullable [] miniatures;
     int replays;
     int leader;
+
+    long bandHits;
+    long bandWindowHits;
+    long bandRequests;
+    int bandSamples;
+    double armBaseRate;
+    int guardShortfall;
+    boolean guardLocked;
+    boolean jumpingToLeader;
 
     MiniatureClimber(long maximum) {
       super(maximum, /* grow= */ false);
@@ -707,6 +736,7 @@ final class WindowClimber {
       for (int i = 1; i < windows.length; i++) {
         windows[i] = (long) ((PERCENT_WINDOWS[i] / 100.0d) * maximum);
       }
+      armBaseRate = Double.NaN;
     }
 
     /** Returns whether the miniatures size this cache's window. */
@@ -722,6 +752,11 @@ final class WindowClimber {
     @Override
     int sampleThreshold() {
       return sampleThreshold;
+    }
+
+    @Override
+    boolean allowsProbationBorrowing() {
+      return true;
     }
 
     @Override
@@ -747,11 +782,13 @@ final class WindowClimber {
     @Override
     void discardSample() {
       Arrays.fill(sampleMisses, 0L);
+      clearBandSample();
     }
 
     @Override
     @SuppressWarnings({"MathClampLong", "Varifier"})
     public long climb(Sample sample, long maximum, long windowMax, long mainProtectedMax) {
+      int prevLeader = leader;
       for (int i = 0; i < misses.length; i++) {
         misses[i] = (MISS_DECAY * misses[i]) + sampleMisses[i];
         sampleMisses[i] = 0;
@@ -761,20 +798,143 @@ final class WindowClimber {
           leader = i;
         }
       }
+
       long limit = (long) (Reading.MAX_STEP_FRACTION * maximum);
-      return Math.max(-limit, Math.min(limit, windows[leader] - windowMax));
+      long target = windows[leader];
+      if (leader != prevLeader) {
+        jumpingToLeader = true;
+        resetFineTuner();
+      }
+      if (isPinned(leader)) {
+        jumpingToLeader = false;
+        return Math.max(-limit, Math.min(limit, target - windowMax));
+      }
+
+      long lo = bandLo(leader);
+      long hi = bandHi(leader);
+      if (guardLocked) {
+        return Math.max(-limit, Math.min(limit, target - windowMax));
+      } else if (jumpingToLeader || (windowMax < lo) || (windowMax > hi)) {
+        long diff = target - windowMax;
+        if (Math.abs(diff) <= Reading.stableBand(maximum)) {
+          jumpingToLeader = false;
+        }
+        return Math.max(-limit, Math.min(limit, diff));
+      }
+
+      bandHits += sample.hits;
+      bandWindowHits += sample.windowHits;
+      bandRequests += sample.requestCount();
+      bandSamples++;
+      if (bandSamples < FINE_TUNE_SAMPLES) {
+        return 0L;
+      }
+
+      long hits = bandHits;
+      long winHits = bandWindowHits;
+      long reqs = bandRequests;
+      clearBandSample();
+      if (reqs <= 0) {
+        return 0L;
+      }
+
+      double rate = (double) hits / reqs;
+      if (Double.isNaN(armBaseRate)) {
+        armBaseRate = rate;
+      } else if (Math.abs(windowMax - target) <= Reading.stableBand(maximum)) {
+        guardShortfall = 0;
+      } else if (rate < (armBaseRate - GUARD_DROP_FAST)) {
+        guardShortfall = 0;
+        guardLocked = true;
+        return Math.max(-limit, Math.min(limit, target - windowMax));
+      } else if (rate < (armBaseRate - GUARD_DROP_SLOW)) {
+        guardShortfall++;
+        if (guardShortfall >= GUARD_SHORTFALL_STREAK) {
+          guardShortfall = 0;
+          guardLocked = true;
+          return Math.max(-limit, Math.min(limit, target - windowMax));
+        }
+      } else {
+        guardShortfall = 0;
+      }
+
+      long mainHits = hits - winHits;
+      long bar = Math.max(Reading.MIN_STARVATION_BAR, reqs >> Reading.MIN_SIGNAL_SHIFT);
+      if ((winHits < bar) || (mainHits < bar)) {
+        return 0L;
+      }
+
+      double windowDensity = winHits / (double) Math.max(1L, windowMax);
+      double mainDensity = mainHits / (double) Math.max(1L, maximum - windowMax);
+      double windowFloor = (Reading.STEERING_FLOOR_FRACTION * bar) / Math.max(1L, windowMax);
+      double mainFloor = (Reading.STEERING_FLOOR_FRACTION * bar)
+          / Math.max(1L, maximum - windowMax);
+      double error = Math.log(
+          Math.max(windowDensity, windowFloor) / Math.max(mainDensity, mainFloor));
+      double maxStep = Reading.MAX_STEP_FRACTION * maximum;
+      double magnitude = Math.min(maxStep, Math.abs(error) * DensityClimber.DENSITY_GAIN * maximum);
+      long stride = (long) ((error >= 0.0) ? magnitude : -magnitude);
+      long proposed = (stride >= 0L)
+          ? (windowMax + Math.min(stride, maximum - windowMax))
+          : (windowMax + Math.max(stride, -windowMax));
+      long clamped = Math.max(lo, Math.min(hi, proposed));
+      return Math.max(-limit, Math.min(limit, clamped - windowMax));
     }
 
-    /** Returns a miniature for each window size, sharing the initial geometry's probation. */
+    /** Returns whether the arm stays pinned rather than density fine-tuned. */
+    boolean isPinned(int arm) {
+      return (arm == 0) || (arm == (windows.length - 1));
+    }
+
+    /** Returns the lower Voronoi midpoint bound for an interior arm. */
+    long bandLo(int arm) {
+      return isPinned(arm) ? windows[arm] : ((windows[arm - 1] + windows[arm]) >>> 1);
+    }
+
+    /** Returns the upper Voronoi midpoint bound for an interior arm. */
+    long bandHi(int arm) {
+      return isPinned(arm) ? windows[arm] : ((windows[arm] + windows[arm + 1]) >>> 1);
+    }
+
+    /** Clears the accumulated fine-tuning counters without disturbing the guard rail. */
+    private void clearBandSample() {
+      bandHits = 0;
+      bandWindowHits = 0;
+      bandRequests = 0;
+      bandSamples = 0;
+    }
+
+    /** Resets fine-tuning and guard-rail state on an arm switch. */
+    private void resetFineTuner() {
+      clearBandSample();
+      armBaseRate = Double.NaN;
+      guardShortfall = 0;
+      guardLocked = false;
+    }
+
+    /**
+     * Returns a miniature for each window size, sharing the initial geometry's probation up to 80%
+     * and borrowing from probation for larger recency arms.
+     */
+    @SuppressWarnings("MathClampLong")
     private Miniature[] newMiniatures() {
       int initialWindow = capacity - (int) (PERCENT_MAIN * capacity);
       int probation = capacity - initialWindow
           - (int) (PERCENT_MAIN_PROTECTED * (capacity - initialWindow));
       var copies = new Miniature[windows.length];
       for (int i = 0; i < copies.length; i++) {
-        long scaled = Math.round((PERCENT_WINDOWS[i] / 100.0d) * capacity);
-        int window = (i == 0) ? initialWindow : (int) Math.min(capacity - probation, scaled);
-        copies[i] = new Miniature(capacity, window, capacity - window - probation);
+        int percent = PERCENT_WINDOWS[i];
+        long scaled = Math.round((percent / 100.0d) * capacity);
+        int window;
+        if (i == 0) {
+          window = initialWindow;
+        } else if (percent > 80) {
+          window = (int) Math.min(capacity - 1, Math.max(1L, scaled));
+        } else {
+          window = (int) Math.min(capacity - probation, scaled);
+        }
+        int protectedMax = Math.max(0, capacity - window - probation);
+        copies[i] = new Miniature(capacity, window, protectedMax);
       }
       return copies;
     }

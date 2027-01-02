@@ -122,11 +122,14 @@ final class MiniatureTest {
         arguments(10, 8, 1),
         arguments(64, 1, 50),
         arguments(64, 51, 0),
+        arguments(64, 63, 0),
         arguments(85, 17, 50),
         arguments(128, 26, 76),
+        arguments(128, 127, 0),
         arguments(170, 34, 100),
         arguments(252, 3, 199),
-        arguments(252, 202, 0));
+        arguments(252, 202, 0),
+        arguments(252, 249, 0));
   }
 
   /**

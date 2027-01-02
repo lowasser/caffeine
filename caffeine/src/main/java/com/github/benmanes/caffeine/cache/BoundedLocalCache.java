@@ -1211,21 +1211,28 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
   /**
    * Increases the size of the admission window by shrinking the portion allocated to the main
-   * space. As the main space is partitioned into probation and protected regions (80% / 20%), for
-   * simplicity only the protected is reduced. If the regions exceed their maximums, this may cause
-   * protected items to be demoted to the probation region and probation items to be demoted to the
-   * admission window.
+   * space. The protected region is reduced first; when the active climber allows probation
+   * borrowing, the window may also borrow from probation after protected reaches zero. If the
+   * regions exceed their maximums, this may cause protected items to be demoted to the probation
+   * region and probation items to be demoted to the admission window.
    */
   @GuardedBy("evictionLock")
   void increaseWindow() {
-    if (mainProtectedMaximum() == 0) {
+    boolean borrowProbation = climber().allowsProbationBorrowing();
+    long initialWindow = windowMaximum();
+    long initialProtected = mainProtectedMaximum();
+    long available = borrowProbation
+        ? Math.max(0L, maximum() - initialWindow)
+        : initialProtected;
+    if (available == 0) {
       return;
     }
 
     @SuppressWarnings("MathClampLong")
-    @Var long quota = Math.min(climber().adjustment(), mainProtectedMaximum());
-    setMainProtectedMaximum(mainProtectedMaximum() - quota);
-    setWindowMaximum(windowMaximum() + quota);
+    long initialQuota = Math.min(climber().adjustment(), available);
+    @Var long quota = initialQuota;
+    setMainProtectedMaximum(Math.max(0L, initialProtected - quota));
+    setWindowMaximum(initialWindow + quota);
     demoteFromMainProtected();
 
     for (int i = 0; i < QUEUE_TRANSFER_THRESHOLD; i++) {
@@ -1248,22 +1255,31 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       transfer(candidate, weight, probation ? PROBATION : PROTECTED, WINDOW);
     }
 
-    setMainProtectedMaximum(mainProtectedMaximum() + quota);
-    setWindowMaximum(windowMaximum() - quota);
+    long applied = initialQuota - quota;
+    long finalProtected = borrowProbation
+        ? Math.max(0L, initialProtected - applied)
+        : (initialProtected - applied);
+    setMainProtectedMaximum(finalProtected);
+    setWindowMaximum(initialWindow + applied);
     climber().carryOver(quota);
   }
 
-  /** Decreases the size of the admission window and increases the main's protected region. */
+  /**
+   * Decreases the size of the admission window and increases the main space. When the active
+   * climber allows probation borrowing, freed capacity refills probation back to its baseline share
+   * before increasing the protected region.
+   */
   @GuardedBy("evictionLock")
+  @SuppressWarnings("MathClampLong")
   void decreaseWindow() {
-    if (windowMaximum() <= 1) {
+    long initialWindow = windowMaximum();
+    if (initialWindow <= 1) {
       return;
     }
 
-    @SuppressWarnings("MathClampLong")
-    @Var long quota = Math.min(-climber().adjustment(), Math.max(0, windowMaximum() - 1));
-    setMainProtectedMaximum(mainProtectedMaximum() + quota);
-    setWindowMaximum(windowMaximum() - quota);
+    long initialProtected = mainProtectedMaximum();
+    long initialQuota = Math.min(-climber().adjustment(), Math.max(0L, initialWindow - 1));
+    @Var long quota = initialQuota;
 
     @Var int remaining = QUEUE_TRANSFER_THRESHOLD;
     @Var Node<K, V> candidate = accessOrderWindowDeque().peekFirst();
@@ -1281,9 +1297,24 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       candidate = next;
     }
 
-    setMainProtectedMaximum(mainProtectedMaximum() - quota);
-    setWindowMaximum(windowMaximum() + quota);
+    long applied = initialQuota - quota;
+    long finalWindow = initialWindow - applied;
+    long finalProtected = climber().allowsProbationBorrowing()
+        ? Math.min(initialProtected + applied,
+            Math.max(initialProtected, (maximum() - finalWindow) - baseProbationMaximum()))
+        : (initialProtected + applied);
+    setMainProtectedMaximum(finalProtected);
+    setWindowMaximum(finalWindow);
     climber().carryOver(-quota);
+  }
+
+  /** Returns the baseline probation capacity from the cache's initial geometry. */
+  @SuppressWarnings("Varifier")
+  long baseProbationMaximum() {
+    long max = maximum();
+    long initialWindow = max - (long) (PERCENT_MAIN * max);
+    long initialProtected = (long) (PERCENT_MAIN_PROTECTED * (max - initialWindow));
+    return max - initialWindow - initialProtected;
   }
 
   /** Transfers the nodes from the protected to the probation region if it exceeds the maximum. */

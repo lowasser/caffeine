@@ -221,7 +221,7 @@ final class ClimberInvariants {
           .that(density.anchor.rate).isAtMost(1.0);
     }
   }
-  /** Asserts the miniature tier's scoring state and each miniature's structure. */
+  /** Asserts the miniature tier's scoring, fine-tuner state, and each miniature's structure. */
   private static void assertMiniatureInvariants(MiniatureClimber tier) {
     assertWithMessage("the leader is a simulated window")
         .that(tier.leader).isAtLeast(0);
@@ -234,6 +234,28 @@ final class ClimberInvariants {
           .that(Double.isFinite(tier.misses[i])).isTrue();
       assertWithMessage("a sample's misses are a count")
           .that(tier.sampleMisses[i]).isAtLeast(0L);
+    }
+    assertWithMessage("the band fine-tuner's accumulated sample count stays below its period")
+        .that(tier.bandSamples).isAtLeast(0);
+    assertWithMessage("the band fine-tuner's accumulated sample count stays below its period")
+        .that(tier.bandSamples).isLessThan(MiniatureClimber.FINE_TUNE_SAMPLES);
+    assertWithMessage("the band fine-tuner's counters are non-negative")
+        .that(tier.bandHits).isAtLeast(0L);
+    assertWithMessage("the band fine-tuner's counters are non-negative")
+        .that(tier.bandWindowHits).isAtLeast(0L);
+    assertWithMessage("the band fine-tuner's window hits cannot exceed its total hits")
+        .that(tier.bandWindowHits).isAtMost(tier.bandHits);
+    assertWithMessage("the band fine-tuner's hits cannot exceed its requests")
+        .that(tier.bandHits).isAtMost(tier.bandRequests);
+    assertWithMessage("the guard shortfall streak stays below its lock threshold")
+        .that(tier.guardShortfall).isAtLeast(0);
+    assertWithMessage("the guard shortfall streak stays below its lock threshold")
+        .that(tier.guardShortfall).isLessThan(MiniatureClimber.GUARD_SHORTFALL_STREAK);
+    if (!Double.isNaN(tier.armBaseRate)) {
+      assertWithMessage("the guard baseline is a rate")
+          .that(tier.armBaseRate).isAtLeast(0.0);
+      assertWithMessage("the guard baseline is a rate")
+          .that(tier.armBaseRate).isAtMost(1.0);
     }
     var miniatures = tier.miniatures;
     if (miniatures != null) {
