@@ -1029,8 +1029,10 @@ weighted one the probe machine, since the copies hold unit-weight entries.
 
 The window moves to the size whose miniature misses least. A miniature is a scaled-down copy of
 the cache's policy at one window size: window, probation and protected regions at fixed sizes,
-probation as fixed as the cache's, admitting by the cache's own sketch. Five copies sit at windows
-of 1/20/40/60/80% (the first is the initial geometry), each of `min(252, maximum/64)` slots, and
+probation fixed up to 80% and borrowed above 80% once protected reaches zero (refilling to its
+initial share before protected grows again when shrinking), admitting by the cache's own sketch.
+Six copies sit at windows of 1/20/40/60/80/100% (the first is the initial geometry and the last is
+pure LRU), each of `min(252, maximum/64)` slots, and
 replay the requests for a hash sample of the keys (`hash · 0x9e3779b9` below a threshold, unsigned)
 whose share of the keys is the copy's capacity over the maximum. Each copy counts its misses over a
 sample of one maximum's requests. The totals are discounted by 63/64 per sample, a horizon of 64
@@ -1043,7 +1045,8 @@ No density steering, probe, audit, park or anchor runs on these caches.
   32-bit sketch hash via `Miniature.INVERSE_MIX` (`0x144cbc89`) at admission contests. Capping
   capacity at 252 leaves 253 slots plus 3 sentinels, so previous and next links pack into one short
   (8 bits each) and the linear-probing table is a byte array sized for steady-state load at most
-  2/3: about 8.5 bytes a slot at the cap, and about 10.5 KiB for five copies of 252 whatever the
+  2/3: about 8.5 bytes a slot at the cap, and about 12.6 KiB (12,896 B with 12-byte headers,
+  +2.1 KiB over five copies) for six copies of 252 whatever the
   maximum (net of the replaced density climber). The copies are allocated on the first sampled
   request after the sketch initializes (at half occupancy, or on construction when an initial
   capacity is given), and allocate nothing after.
@@ -1051,8 +1054,8 @@ No density steering, probe, audit, park or anchor runs on these caches.
   shared: the cache increments it once per request and the copies only read it. A request-indexed
   draw shared by every copy breaks the hash-flood tie.
 - **What it buys.** Over 417 cells of 77 unweighted traces in ten families (LRU between 2% and 90%
-  and more than 0.5pp from the next size up; seed 1; measured at 512 slots before the 252-slot
-  compaction) it reads +0.55 mean and +0.42 median against
+  and more than 0.5pp from the next size up; seed 1; measured at 512 slots on five arms before the
+  252-slot compaction and 100% arm) it reads +0.55 mean and +0.42 median against
   the probe machine, 191 cells up by more than 0.5pp and 40 down, and 11 cells more than 1pp below
   LRU against the probe machine's 23. It is +0.80 on the 217 cells that span at least 128 sample
   periods (one down). Screens: the 83-trap battery +5.31 (71 up, one down), thirteen real
@@ -1060,9 +1063,17 @@ No density steering, probe, audit, park or anchor runs on these caches.
   traces with fresh keys +1.30. A second harness, a read-through loop over the library rather than
   the simulator, read +0.70 on 120 cells of 33 ARC and CloudPhysics traces at 8K to 1M entries (64
   up, 12 down). The gain was +1.02 on the 64 cells that span at least 128 maxima, none of them
-  down by more than 0.5pp, so every such loss was in a shorter run. Compacting the cap from 512 to
-  252 slots reads −0.013pp mean and −0.016pp median over 18 local cells across eight sketch salts
-  (still to be confirmed on the full 417-cell corpus).
+  down by more than 0.5pp, so every such loss was in a shorter run. On a 445-cell staged in-band
+  classic corpus (75 traces, seed 1, salt 0), compacting the cap from 512 to 252 slots holds up
+  (−0.006pp mean cumulative, −0.029pp second-half; +0.001pp cumulative and +0.050pp second-half
+  across 34 moving cells over eight sketch salts) while beating the probe machine by +0.598pp
+  cumulative (+0.905pp second-half). Adding the 100% arm trades −0.035pp cumulative (−0.028pp
+  second-half) on those 445 classic cells (concentrated in runs under 128 maxima; −0.012pp
+  cumulative and −0.003pp second-half with zero second-half drops over 0.5pp on the 236 cells at
+  or above 128 maxima) for +0.180pp cumulative (+0.181pp second-half) on 51 LLM prefix-cache cells,
+  +0.172pp block (+0.354pp usable) hit rate on 13 one-pass Qwen cells across 4 to 8 sketch salts
+  (+0.605pp block, +0.857pp usable on four fresh multi-pass cells), and +0.117pp on the 85-trap
+  gate (cells more than 1pp below LRU drop from 4 to 1 in the second half).
 - **Public prefix-cache traces.** PrefixSim's freeinference and chutes traces are long, 656M and
   604M block requests in one pass. Replayed deepest block first, the hit rates were:
 
@@ -1075,6 +1086,8 @@ No density steering, probe, audit, park or anchor runs on these caches.
   | chutes@65536 | 72.6 | 72.1 | 72.8 |
 
   On freeinference@16384 the miniatures also beat every static window (51.6 at 80% to 55.4 at 1%).
+  Those five historical rows used five 512-slot copies; six 252-slot copies (seed 1, salt 0) read
+  57.7, 80.6, 91.4, 62.0, and 72.8.
   PrefixSim's score is a different quantity, the blocks resident when a request arrives, and it
   reverses that cell (LRU 61.1, static 80% 61.1, miniatures 60.2). A flat replay does not reserve
   a request's resident blocks, so its new blocks evict its own prefix before the replay reaches
@@ -1911,8 +1924,9 @@ rather than a rule for this shape.
   memory. This realization was rejected on costs that grow with the arm count or the maximum:
   per-entry nodes and an eviction loop for each miniature, miniatures sized in proportion to large
   maxima, and a grid to choose. The miniature climber (§4) keeps the leader, the horizon and a
-  five-point grid and drops the rest: primitive slots of about 8.5 bytes at the cap, copies capped
-  at 252 slots, and the cache's sketch shared rather than copied. Kept
+  six-point grid (adding 100% with probation borrowing) and drops the rest: primitive slots of about
+  8.5 bytes at the cap, copies capped at 252 slots, and the cache's sketch shared rather than
+  copied. Kept
   as `/audit-regret`'s ghost, the simulator's `minisim-leader`, because it is an online policy
   rather than a hindsight one: it can exceed every fixed window on a phased trace (39.3 against
   33.5 on the corda stress at 512), and its copies' misses at each sample say which window that

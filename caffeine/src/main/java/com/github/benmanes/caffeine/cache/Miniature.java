@@ -87,7 +87,8 @@ final class Miniature {
   Miniature(int maximum, int windowMaximum, int protectedMaximum) {
     requireArgument((maximum >= 2) && (maximum <= MAXIMUM_CAPACITY));
     requireArgument((windowMaximum > 0) && (protectedMaximum >= 0)
-        && ((windowMaximum + protectedMaximum) < maximum));
+        && (((windowMaximum + protectedMaximum) < maximum)
+            || ((protectedMaximum == 0) && (windowMaximum == maximum))));
     this.protectedMaximum = protectedMaximum;
     this.windowMaximum = windowMaximum;
     this.maximum = maximum;

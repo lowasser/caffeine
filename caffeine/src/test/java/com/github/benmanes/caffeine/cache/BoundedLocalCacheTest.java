@@ -4650,11 +4650,11 @@ final class BoundedLocalCacheTest {
     assertThat(cache.put(key, key)).isNull();
     cache.cleanUp();
     assertThat(tier.miniatures).isNotNull();
-    assertThat(tier.sampleMisses).asList().containsExactly(1L, 1L, 1L, 1L, 1L);
+    assertThat(tier.sampleMisses).asList().containsExactly(1L, 1L, 1L, 1L, 1L, 1L);
 
     assertThat(cache.get(key)).isEqualTo(key);
     cache.cleanUp();
-    assertThat(tier.sampleMisses).asList().containsExactly(1L, 1L, 1L, 1L, 1L);
+    assertThat(tier.sampleMisses).asList().containsExactly(1L, 1L, 1L, 1L, 1L, 1L);
     assertThat(cache.frequencySketch().frequency(key)).isEqualTo(2);
   }
 
@@ -4666,7 +4666,7 @@ final class BoundedLocalCacheTest {
       loader = Loader.DISABLED, removalListener = Listener.DISABLED,
       evictionListener = Listener.DISABLED)
   void adapt_largeUnweightedCache_followsTheMiniatures(BoundedLocalCache<Int, Int> cache) {
-    // The copy at an 80% window missed least, so the window grows toward it by the capped step,
+    // The copy at a 100% window missed least, so the window grows toward it by the capped step,
     // and the transfers the cycle cannot finish carry over
     cache.setMaximumSize(2 * DENSITY_THRESHOLD);
     for (int i = 0; i < DENSITY_THRESHOLD; i++) {
@@ -4674,7 +4674,7 @@ final class BoundedLocalCacheTest {
     }
     cache.cleanUp();
     var tier = (MiniatureClimber) cache.climber().tier;
-    long[] sampleMisses = {9, 9, 9, 9, 1};
+    long[] sampleMisses = {9, 9, 9, 9, 9, 1};
     System.arraycopy(sampleMisses, 0, tier.sampleMisses, 0, sampleMisses.length);
     cache.climber().sample.hits = cache.maximum();
     long windowMaximum = cache.windowMaximum();
@@ -4682,10 +4682,108 @@ final class BoundedLocalCacheTest {
     cache.climb();
 
     long moved = cache.windowMaximum() - windowMaximum;
-    assertThat(tier.leader).isEqualTo(4);
+    assertThat(tier.leader).isEqualTo(5);
     assertThat(moved).isGreaterThan(0L);
     assertThat(moved + cache.climber().adjustment())
         .isEqualTo((long) (MAX_STEP_FRACTION * cache.maximum()));
+  }
+
+  @ParameterizedTest
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
+  void adapt_largeUnweightedCache_borrowsProbationToPureLru(BoundedLocalCache<Int, Int> cache) {
+    long maximum = 10_000L;
+    cache.setMaximumSize(maximum);
+    for (int i = 0; i < maximum; i++) {
+      assertThat(cache.put(Int.valueOf(i), Int.valueOf(i))).isNull();
+    }
+    cache.cleanUp();
+
+    cache.evictionLock.lock();
+    try {
+      cache.climber().carryOver(maximum - cache.windowMaximum());
+      while (cache.climber().adjustment() > 0) {
+        cache.increaseWindow();
+      }
+    } finally {
+      cache.evictionLock.unlock();
+    }
+    assertThat(cache.windowMaximum()).isEqualTo(maximum);
+    assertThat(cache.mainProtectedMaximum()).isEqualTo(0L);
+    assertThat(cache.windowWeightedSize()).isEqualTo(maximum);
+    assertThat(cache.accessOrderProbationDeque()).isEmpty();
+  }
+
+  @ParameterizedTest
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
+  void adapt_largeUnweightedCache_refillsProbationBeforeProtected(
+      BoundedLocalCache<Int, Int> cache) {
+    long maximum = 10_000L;
+    cache.setMaximumSize(maximum);
+    long initialWindow = cache.windowMaximum();
+    long initialProtected = cache.mainProtectedMaximum();
+    long baseProbation = maximum - initialWindow - initialProtected;
+    for (int i = 0; i < maximum; i++) {
+      assertThat(cache.put(Int.valueOf(i), Int.valueOf(i))).isNull();
+    }
+    cache.cleanUp();
+
+    cache.evictionLock.lock();
+    try {
+      cache.climber().carryOver(maximum - initialWindow);
+      while (cache.climber().adjustment() > 0) {
+        cache.increaseWindow();
+      }
+      cache.climber().carryOver(-(maximum - initialWindow));
+      while (cache.climber().adjustment() < 0) {
+        cache.decreaseWindow();
+        long mainRemaining = maximum - cache.windowMaximum();
+        if (mainRemaining <= baseProbation) {
+          assertThat(cache.mainProtectedMaximum()).isEqualTo(0L);
+        } else {
+          assertThat(cache.mainProtectedMaximum()).isEqualTo(mainRemaining - baseProbation);
+        }
+      }
+    } finally {
+      cache.evictionLock.unlock();
+    }
+    assertThat(cache.windowMaximum()).isEqualTo(initialWindow);
+    assertThat(cache.mainProtectedMaximum()).isEqualTo(initialProtected);
+    assertThat(maximum - cache.windowMaximum() - cache.mainProtectedMaximum())
+        .isEqualTo(baseProbation);
+    assertThat(cache.weightedSize()).isEqualTo(maximum);
+  }
+
+  @ParameterizedTest
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.TEN, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
+  void adapt_largeWeightedCache_doesNotBorrowProbation(BoundedLocalCache<Int, Int> cache) {
+    cache.setMaximumSize(2 * DENSITY_THRESHOLD);
+    cache.setMainProtectedMaximum(0L);
+    long windowMaximum = cache.windowMaximum();
+    cache.climber().carryOver(100L);
+
+    cache.evictionLock.lock();
+    try {
+      cache.increaseWindow();
+    } finally {
+      cache.evictionLock.unlock();
+    }
+    assertThat(cache.windowMaximum()).isEqualTo(windowMaximum);
+    assertThat(cache.mainProtectedMaximum()).isEqualTo(0L);
   }
 
   @ParameterizedTest

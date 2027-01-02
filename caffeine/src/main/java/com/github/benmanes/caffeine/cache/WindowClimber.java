@@ -125,6 +125,11 @@ final class WindowClimber {
     adjustment = remaining;
   }
 
+  /** Returns whether the window may expand into probation once protected is empty. */
+  boolean allowsProbationBorrow() {
+    return tier.allowsProbationBorrow();
+  }
+
   /** Updates the adjustment when a full sample is available, retaining any carry-over otherwise. */
   public void determineAdjustment(long maximum, long windowMaximum,
       long mainProtectedMaximum, int sketchSampleSize) {
@@ -169,6 +174,11 @@ final class WindowClimber {
 
     /** Discards per-sample state accumulated while the cache was too empty to adapt from. */
     void discardSample() {}
+
+    /** Returns whether the window may expand into probation once protected is empty. */
+    boolean allowsProbationBorrow() {
+      return false;
+    }
   }
 
   /**
@@ -667,16 +677,17 @@ final class WindowClimber {
 
   /**
    * A climber that moves the window to the size whose miniature misses least. Each miniature is a
-   * scaled-down copy of the cache at one window size, with probation as fixed as the cache's, that
-   * replays the requests for a hash sample of the keys, so the miniatures measure the hit rate of
-   * the window sizes that the cache is not using. The misses are discounted so that the choice
-   * follows a change in the workload, and a tie keeps the current choice.
+   * scaled-down copy of the cache at one window size, keeping probation fixed up to 80% and
+   * borrowing it above 80% once protected reaches zero, that replays the requests for a hash
+   * sample of the keys, so the miniatures measure the hit rate of the window sizes that the cache
+   * is not using. The misses are discounted so that the choice follows a change in the workload,
+   * and a tie keeps the current choice.
    * <p>
    * The miniatures hold unit-weight entries, so a weighted cache uses the density climber.
    */
   static final class MiniatureClimber extends Climber {
     /** The window sizes simulated, as percentages of the maximum; the first is the initial one. */
-    static final int[] PERCENT_WINDOWS = { 1, 20, 40, 60, 80 };
+    static final int[] PERCENT_WINDOWS = { 1, 20, 40, 60, 80, 100 };
     /** The capacity of a miniature in the largest caches. */
     static final int MAXIMUM_MINIATURE = Miniature.MAXIMUM_CAPACITY;
     /** The fewest keys for each sampled key, bounding the share of the requests replayed. */
@@ -705,7 +716,8 @@ final class WindowClimber {
       windows = new long[PERCENT_WINDOWS.length];
       windows[0] = maximum - (long) (PERCENT_MAIN * maximum);
       for (int i = 1; i < windows.length; i++) {
-        windows[i] = (long) ((PERCENT_WINDOWS[i] / 100.0d) * maximum);
+        int percent = PERCENT_WINDOWS[i];
+        windows[i] = (percent == 100) ? maximum : (long) ((percent / 100.0d) * maximum);
       }
     }
 
@@ -722,6 +734,11 @@ final class WindowClimber {
     @Override
     int sampleThreshold() {
       return sampleThreshold;
+    }
+
+    @Override
+    boolean allowsProbationBorrow() {
+      return PERCENT_WINDOWS[PERCENT_WINDOWS.length - 1] > 80;
     }
 
     @Override
@@ -765,16 +782,27 @@ final class WindowClimber {
       return Math.max(-limit, Math.min(limit, windows[leader] - windowMax));
     }
 
-    /** Returns a miniature for each window size, sharing the initial geometry's probation. */
+    /** Returns a miniature for each window size, borrowing probation above an 80% window. */
+    @SuppressWarnings("MathClampLong")
     private Miniature[] newMiniatures() {
       int initialWindow = capacity - (int) (PERCENT_MAIN * capacity);
       int probation = capacity - initialWindow
           - (int) (PERCENT_MAIN_PROTECTED * (capacity - initialWindow));
       var copies = new Miniature[windows.length];
       for (int i = 0; i < copies.length; i++) {
-        long scaled = Math.round((PERCENT_WINDOWS[i] / 100.0d) * capacity);
-        int window = (i == 0) ? initialWindow : (int) Math.min(capacity - probation, scaled);
-        copies[i] = new Miniature(capacity, window, capacity - window - probation);
+        int percent = PERCENT_WINDOWS[i];
+        long scaled = Math.round((percent / 100.0d) * capacity);
+        int window;
+        if (i == 0) {
+          window = initialWindow;
+        } else if (percent > 80) {
+          int limit = (percent == 100) ? capacity : (capacity - 1);
+          window = (int) Math.min(limit, Math.max(1L, scaled));
+        } else {
+          window = (int) Math.min(capacity - probation, scaled);
+        }
+        int protectedMax = Math.max(0, capacity - window - probation);
+        copies[i] = new Miniature(capacity, window, protectedMax);
       }
       return copies;
     }

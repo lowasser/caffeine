@@ -3488,15 +3488,18 @@ final class WindowClimberTest {
     var climber = new WindowClimber();
     climber.resized(DENSITY_THRESHOLD + 1, /* weighted= */ false);
     assertThat(climber.tier).isInstanceOf(MiniatureClimber.class);
+    assertThat(climber.allowsProbationBorrow()).isTrue();
     assertThat(climber.sampleThreshold).isGreaterThan(0);
     assertThat(climber.sampleThreshold).isEqualTo(climber.tier.sampleThreshold());
 
     climber.resized(DENSITY_THRESHOLD + 1, /* weighted= */ true);
     assertThat(climber.tier).isInstanceOf(DensityClimber.class);
+    assertThat(climber.allowsProbationBorrow()).isFalse();
     assertThat(climber.sampleThreshold).isEqualTo(0);
 
     climber.resized(DENSITY_THRESHOLD, /* weighted= */ false);
     assertThat(climber.tier).isInstanceOf(ReactiveClimber.class);
+    assertThat(climber.allowsProbationBorrow()).isFalse();
     assertThat(climber.sampleThreshold).isEqualTo(0);
   }
 
@@ -3540,15 +3543,16 @@ final class WindowClimberTest {
     long[] windows = new long[copies.length];
     for (int i = 0; i < copies.length; i++) {
       assertThat(copies[i].maximum).isEqualTo(128);
+      int expectedProbation = (PERCENT_WINDOWS[i] == 100) ? 0 : 26;
       assertThat(copies[i].maximum - copies[i].windowMaximum - copies[i].protectedMaximum)
-          .isEqualTo(26);
+          .isEqualTo(expectedProbation);
       windows[i] = copies[i].windowMaximum;
     }
-    assertThat(windows).asList().containsExactly(2L, 26L, 51L, 77L, 102L).inOrder();
+    assertThat(windows).asList().containsExactly(2L, 26L, 51L, 77L, 102L, 128L).inOrder();
     assertThat(tier.windows).asList()
-        .containsExactly(82L, 1638L, 3276L, 4915L, 6553L).inOrder();
+        .containsExactly(82L, 1638L, 3276L, 4915L, 6553L, 8192L).inOrder();
     // a first request misses in every copy
-    assertThat(tier.sampleMisses).asList().containsExactly(1L, 1L, 1L, 1L, 1L);
+    assertThat(tier.sampleMisses).asList().containsExactly(1L, 1L, 1L, 1L, 1L, 1L);
   }
 
   @Test
@@ -3559,7 +3563,7 @@ final class WindowClimberTest {
     var climber = new WindowClimber();
     climber.resized(MAXIMUM, /* weighted= */ false);
     var tier = (MiniatureClimber) climber.tier;
-    long[] sampleMisses = {100, 80, 50, 60, 90};
+    long[] sampleMisses = {100, 80, 50, 60, 90, 110};
     System.arraycopy(sampleMisses, 0, tier.sampleMisses, 0, sampleMisses.length);
     long step = (long) (MAX_STEP_FRACTION * MAXIMUM);
 
@@ -3567,7 +3571,7 @@ final class WindowClimberTest {
     miniatureSample(climber, window);
     assertThat(tier.leader).isEqualTo(2);
     assertThat(climber.adjustment()).isEqualTo(step);
-    assertThat(tier.sampleMisses).asList().containsExactly(0L, 0L, 0L, 0L, 0L);
+    assertThat(tier.sampleMisses).asList().containsExactly(0L, 0L, 0L, 0L, 0L, 0L);
     assertThat(tier.misses[2]).isEqualTo(50.0);
 
     window += step;
@@ -3592,7 +3596,7 @@ final class WindowClimberTest {
     assertThat(climber.adjustment()).isEqualTo(0);
 
     tier.leader = 4;
-    double[] misses = {5.0, 3.0, 5.0, 5.0, 3.0};
+    double[] misses = {5.0, 3.0, 5.0, 5.0, 3.0, 6.0};
     System.arraycopy(misses, 0, tier.misses, 0, misses.length);
     miniatureSample(climber, tier.windows[4]);
     assertThat(tier.misses[1]).isEqualTo(tier.misses[4]);
@@ -3609,18 +3613,18 @@ final class WindowClimberTest {
     climber.resized(MAXIMUM, /* weighted= */ false);
     var tier = (MiniatureClimber) climber.tier;
     for (int i = 0; i < 1_000; i++) {
+      Arrays.fill(tier.sampleMisses, 30);
       tier.sampleMisses[0] = 10;
       tier.sampleMisses[4] = 20;
-      Arrays.fill(tier.sampleMisses, 1, 4, 30);
       miniatureSample(climber, tier.windows[0]);
     }
     assertThat(tier.leader).isEqualTo(0);
 
     @Var int switched = -1;
     for (int i = 1; i <= 100; i++) {
+      Arrays.fill(tier.sampleMisses, 30);
       tier.sampleMisses[0] = 20;
       tier.sampleMisses[4] = 10;
-      Arrays.fill(tier.sampleMisses, 1, 4, 30);
       miniatureSample(climber, tier.windows[tier.leader]);
       if ((switched < 0) && (tier.leader == 4)) {
         switched = i;
@@ -3657,7 +3661,7 @@ final class WindowClimberTest {
 
     climber.discardSample(MAXIMUM, /* sketchSampleSize= */ (int) MAXIMUM);
 
-    assertThat(tier.sampleMisses).asList().containsExactly(0L, 0L, 0L, 0L, 0L);
+    assertThat(tier.sampleMisses).asList().containsExactly(0L, 0L, 0L, 0L, 0L, 0L);
   }
 
   @Test
@@ -3670,7 +3674,7 @@ final class WindowClimberTest {
 
     climber.discardSample(MAXIMUM, /* sketchSampleSize= */ (int) MAXIMUM);
 
-    assertThat(tier.sampleMisses).asList().containsExactly(7L, 7L, 7L, 7L, 7L);
+    assertThat(tier.sampleMisses).asList().containsExactly(7L, 7L, 7L, 7L, 7L, 7L);
   }
 
   @Test
@@ -3683,7 +3687,7 @@ final class WindowClimberTest {
 
     climber.resetSample();
 
-    assertThat(tier.sampleMisses).asList().containsExactly(0L, 0L, 0L, 0L, 0L);
+    assertThat(tier.sampleMisses).asList().containsExactly(0L, 0L, 0L, 0L, 0L, 0L);
   }
 
   /* --------------- The review's wall-sit scenario --------------- */

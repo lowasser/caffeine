@@ -3924,7 +3924,7 @@ window = max(window + step, 0.02·C)</pre>
 <p>The controller keeps only fixed-size, per-cache state: no per-entry metadata, ghost
   structures, or auxiliary history. Access accounting is constant-time and decisions run
   on the existing maintenance path, so its time and space overhead are negligible relative
-  to ordinary cache policy work and entry storage. The miniatures of §9.5 add up to about 10.5 KiB
+  to ordinary cache policy work and entry storage. The miniatures of §9.5 add up to about 12.6 KiB
   per cache and replay a sampled share of the requests, a cost not yet measured.</p>
 <p>Five settings carry most of the controller's design load:</p>
 <div class="tablewrap">
@@ -3967,14 +3967,16 @@ window = max(window + step, 0.02·C)</pre>
 
 <h3 id="s9-5"><a class="hl" href="#s9-5">9.5 The miniatures: a counterfactual for unweighted caches</a></h3>
 <p>Above 4096 entries, a cache whose entries all weigh one sizes its window another way, and
-  §4.4's family returns in a form whose cost does not grow with the cache. The cache keeps five
+  §4.4's family returns in a form whose cost does not grow with the cache. The cache keeps six
   <b>miniatures</b>, scaled-down copies of its own policy, each holding its window at one size:
-  1, 20, 40, 60 or 80% of capacity, with probation as fixed as the cache's. A hash picks a fixed
-  slice of the keys, and every request in the slice is replayed into all five. After each sample
-  the window moves toward the copy that has missed least.</p>
+  1, 20, 40, 60, 80 or 100% of capacity, keeping probation fixed up to 80% and borrowing it above
+  80% once protected reaches zero (reaching pure LRU at 100%, and refilling probation before
+  protected when shrinking). A hash picks a fixed slice of the keys, and every request in the slice
+  is replayed into all six. After each sample the window moves toward the copy that has missed
+  least.</p>
 <figure>
 <svg viewBox="0 0 740 236" role="img" font-family="system-ui,sans-serif" font-size="11">
-  <title>the miniatures: sampled copies at five window sizes, and the cache's window moving toward the one that misses least</title>
+  <title>the miniatures: sampled copies at six window sizes, and the cache's window moving toward the one that misses least</title>
   <defs>
     <marker id="mini-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
       <path d="M0,0 L6,3 L0,6 z" fill="#1a1f24" />
@@ -3993,51 +3995,56 @@ window = max(window + step, 0.02·C)</pre>
   <rect x="40" y="96" width="120" height="40" rx="6" fill="#f6f8fa" stroke="#5b6572" />
   <text x="100" y="113" text-anchor="middle" fill="#1a1f24" class="ann">a hash sample</text>
   <text x="100" y="127" text-anchor="middle" fill="#5b6572" font-size="10">1 key in 64, or fewer</text>
-  <line x1="160" y1="116" x2="674" y2="116" stroke="#1a1f24" stroke-width="1.2" />
-  <line x1="266" y1="116" x2="266" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
-  <line x1="368" y1="116" x2="368" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
-  <line x1="470" y1="116" x2="470" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
-  <line x1="572" y1="116" x2="572" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
-  <line x1="674" y1="116" x2="674" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
+  <line x1="160" y1="116" x2="677" y2="116" stroke="#1a1f24" stroke-width="1.2" />
+  <line x1="257" y1="116" x2="257" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
+  <line x1="341" y1="116" x2="341" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
+  <line x1="425" y1="116" x2="425" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
+  <line x1="509" y1="116" x2="509" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
+  <line x1="593" y1="116" x2="593" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
+  <line x1="677" y1="116" x2="677" y2="136" stroke="#1a1f24" stroke-width="1.2" marker-end="url(#mini-arrow)" />
 
-  <rect x="220" y="140" width="3" height="26" fill="#1baf7a" fill-opacity="0.45" />
-  <rect x="223" y="140" width="18" height="26" fill="#5b6572" fill-opacity="0.22" />
-  <rect x="220" y="140" width="92" height="26" rx="4" fill="none" stroke="#5b6572" />
-  <rect x="322" y="140" width="18" height="26" fill="#1baf7a" fill-opacity="0.45" />
-  <rect x="340" y="140" width="18" height="26" fill="#5b6572" fill-opacity="0.22" />
-  <rect x="322" y="140" width="92" height="26" rx="4" fill="none" stroke="#5b6572" />
-  <rect x="424" y="140" width="37" height="26" fill="#1baf7a" fill-opacity="0.45" />
-  <rect x="461" y="140" width="18" height="26" fill="#5b6572" fill-opacity="0.22" />
-  <rect x="424" y="140" width="92" height="26" rx="4" fill="none" stroke="#5b6572" />
-  <rect x="526" y="140" width="55" height="26" fill="#1baf7a" fill-opacity="0.45" />
-  <rect x="581" y="140" width="18" height="26" fill="#5b6572" fill-opacity="0.22" />
-  <rect x="526" y="140" width="92" height="26" rx="4" fill="none" stroke="#5b6572" />
-  <rect x="628" y="140" width="74" height="26" fill="#1baf7a" fill-opacity="0.45" />
-  <rect x="702" y="140" width="18" height="26" fill="#5b6572" fill-opacity="0.22" />
-  <rect x="628" y="140" width="92" height="26" rx="4" fill="none" stroke="#5b6572" />
-  <text x="266" y="181" text-anchor="middle" fill="#1a1f24" class="ann">1%</text>
-  <text x="368" y="181" text-anchor="middle" fill="#1a1f24" class="ann">20%</text>
-  <text x="470" y="181" text-anchor="middle" fill="#1a1f24" class="ann">40%</text>
-  <text x="572" y="181" text-anchor="middle" fill="#1a1f24" class="ann">60%</text>
-  <text x="674" y="181" text-anchor="middle" fill="#1a1f24" class="ann">80%</text>
-  <text x="212" y="157" text-anchor="end" fill="#5b6572" font-size="10">copies at five</text>
+  <rect x="220" y="140" width="2" height="26" fill="#1baf7a" fill-opacity="0.45" />
+  <rect x="222" y="140" width="15" height="26" fill="#5b6572" fill-opacity="0.22" />
+  <rect x="220" y="140" width="74" height="26" rx="4" fill="none" stroke="#5b6572" />
+  <rect x="304" y="140" width="15" height="26" fill="#1baf7a" fill-opacity="0.45" />
+  <rect x="319" y="140" width="15" height="26" fill="#5b6572" fill-opacity="0.22" />
+  <rect x="304" y="140" width="74" height="26" rx="4" fill="none" stroke="#5b6572" />
+  <rect x="388" y="140" width="30" height="26" fill="#1baf7a" fill-opacity="0.45" />
+  <rect x="418" y="140" width="15" height="26" fill="#5b6572" fill-opacity="0.22" />
+  <rect x="388" y="140" width="74" height="26" rx="4" fill="none" stroke="#5b6572" />
+  <rect x="472" y="140" width="44" height="26" fill="#1baf7a" fill-opacity="0.45" />
+  <rect x="516" y="140" width="15" height="26" fill="#5b6572" fill-opacity="0.22" />
+  <rect x="472" y="140" width="74" height="26" rx="4" fill="none" stroke="#5b6572" />
+  <rect x="556" y="140" width="59" height="26" fill="#1baf7a" fill-opacity="0.45" />
+  <rect x="615" y="140" width="15" height="26" fill="#5b6572" fill-opacity="0.22" />
+  <rect x="556" y="140" width="74" height="26" rx="4" fill="none" stroke="#5b6572" />
+  <rect x="640" y="140" width="74" height="26" fill="#1baf7a" fill-opacity="0.45" />
+  <rect x="640" y="140" width="74" height="26" rx="4" fill="none" stroke="#5b6572" />
+  <text x="257" y="181" text-anchor="middle" fill="#1a1f24" class="ann">1%</text>
+  <text x="341" y="181" text-anchor="middle" fill="#1a1f24" class="ann">20%</text>
+  <text x="425" y="181" text-anchor="middle" fill="#1a1f24" class="ann">40%</text>
+  <text x="509" y="181" text-anchor="middle" fill="#1a1f24" class="ann">60%</text>
+  <text x="593" y="181" text-anchor="middle" fill="#1a1f24" class="ann">80%</text>
+  <text x="677" y="181" text-anchor="middle" fill="#1a1f24" class="ann">100%</text>
+  <text x="212" y="157" text-anchor="end" fill="#5b6572" font-size="10">copies at six</text>
   <text x="212" y="170" text-anchor="end" fill="#5b6572" font-size="10">window sizes</text>
 
-  <rect x="231" y="190" width="70" height="7" rx="2" fill="#5b6572" fill-opacity="0.45" />
-  <rect x="333" y="190" width="58" height="7" rx="2" fill="#5b6572" fill-opacity="0.45" />
-  <rect x="435" y="190" width="38" height="7" rx="2" fill="#2a78d6" fill-opacity="0.85" />
-  <rect x="537" y="190" width="50" height="7" rx="2" fill="#5b6572" fill-opacity="0.45" />
-  <rect x="639" y="190" width="66" height="7" rx="2" fill="#5b6572" fill-opacity="0.45" />
+  <rect x="229" y="190" width="56" height="7" rx="2" fill="#5b6572" fill-opacity="0.45" />
+  <rect x="318" y="190" width="46" height="7" rx="2" fill="#5b6572" fill-opacity="0.45" />
+  <rect x="410" y="190" width="30" height="7" rx="2" fill="#2a78d6" fill-opacity="0.85" />
+  <rect x="489" y="190" width="40" height="7" rx="2" fill="#5b6572" fill-opacity="0.45" />
+  <rect x="566" y="190" width="54" height="7" rx="2" fill="#5b6572" fill-opacity="0.45" />
+  <rect x="652" y="190" width="50" height="7" rx="2" fill="#5b6572" fill-opacity="0.45" />
   <text x="212" y="197" text-anchor="end" fill="#5b6572" font-size="10">recent misses</text>
-  <rect x="418" y="134" width="104" height="70" rx="7" fill="none" stroke="#2a78d6" stroke-width="1.6" />
-  <text x="470" y="219" text-anchor="middle" fill="#2a78d6" font-weight="600">fewest misses</text>
+  <rect x="383" y="134" width="84" height="70" rx="7" fill="none" stroke="#2a78d6" stroke-width="1.6" />
+  <text x="425" y="219" text-anchor="middle" fill="#2a78d6" font-weight="600">fewest misses</text>
 
-  <line x1="418" y1="146" x2="296" y2="64" stroke="#2a78d6" stroke-width="1.6" stroke-dasharray="5 3" />
+  <line x1="383" y1="146" x2="296" y2="64" stroke="#2a78d6" stroke-width="1.6" stroke-dasharray="5 3" />
   <text x="334" y="82" fill="#2a78d6" font-size="10.5">the window moves toward it,</text>
   <text x="348" y="96" fill="#2a78d6" font-size="10.5">at most 30% of the cache a sample</text>
 </svg>
 <figcaption>Fig. 20b — The miniatures. A hash-sampled slice of the requests replays into copies
-  of the cache at five fixed windows, and the cache's window moves toward the copy with the
+  of the cache at six fixed windows, and the cache's window moves toward the copy with the
   fewest recent misses.</figcaption>
 </figure>
 <p>Each copy measures a split the cache is not using, so nothing has to be inferred from the
@@ -4053,7 +4060,7 @@ window = max(window + step, 0.02·C)</pre>
     table (reconstructing the full 32-bit hash at admission contests), about 8.5 bytes at the cap.
     The copies share the cache's frequency filter and read it at each admission contest as the cache
     does, and they are created on the first sampled request once the filter initializes (at half
-    fill, or on construction when an initial capacity is given), so the five take about 10.5 KiB at
+    fill, or on construction when an initial capacity is given), so the six take about 12.6 KiB at
     the cap whatever the capacity. Misses are totalled over a
     sample of C requests and the totals are discounted by 1/64 each sample; a tie keeps the
     current choice.</p>
@@ -4084,12 +4091,14 @@ window = max(window + step, 0.02·C)</pre>
   <text x="726" y="232" text-anchor="end" fill="#5b6572">417 cells, sorted →</text>
 </svg>
 <figcaption>Fig. 20c — The miniatures against the density climber on the unweighted corpus, one
-  run per cell, sorted by the change (measured at 512 slots).</figcaption>
+  run per cell, sorted by the change (measured on five 512-slot copies).</figcaption>
 </figure>
-<p>Across 417 cells of 77 unweighted traces the miniatures average 0.55 points above the density
+<p>In that five-arm baseline across 417 cells of 77 unweighted traces the miniatures average 0.55
+  points above the density
   climber, and they fall more than a point below LRU on 11 cells where the density climber does
   on 23; on §10.4's trap gallery they average 5.3 points above it. The losses have three causes.
-  The window lands on one of the five sizes, so a narrow peak between two of them gets the nearer
+  The window lands on one of the six discrete sizes, so a narrow peak between two of them gets the
+  nearer
   one's value. A copy has held its window from the start and never pays for a move, which costs
   the cache the entries the move displaces: when a large window leads for two or three samples
   early on, the cache makes a round trip that the copies never priced, and charging the leader for

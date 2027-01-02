@@ -118,15 +118,18 @@ final class MiniatureTest {
   static Stream<Arguments> geometries() {
     return Stream.of(
         arguments(2, 1, 0),
+        arguments(2, 2, 0),
         arguments(10, 1, 7),
         arguments(10, 8, 1),
         arguments(64, 1, 50),
         arguments(64, 51, 0),
+        arguments(64, 64, 0),
         arguments(85, 17, 50),
         arguments(128, 26, 76),
         arguments(170, 34, 100),
         arguments(252, 3, 199),
-        arguments(252, 202, 0));
+        arguments(252, 202, 0),
+        arguments(252, 252, 0));
   }
 
   /**
